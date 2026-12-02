@@ -1,0 +1,111 @@
+local M = {}
+
+---@class OmpTermConfig
+---@field exe string? omp executable; default `omp` (`omp.exe` is preferred on Windows over the `omp.cmd` wrapper)
+---@field opener string window command that creates the console window
+---@field prompt_height integer height of the prompt split below the console
+---@field submit_delay integer ms between the pasted text and the Enter that submits it
+---@field bracketed_paste boolean wrap sent text in bracketed paste so newlines do not submit early
+---@field checktime boolean run :checktime when focus returns, so files omp edited are reloaded
+---@field keymaps boolean define the buffer-local keymaps
+M.config = {
+  exe = nil,
+  opener = "botright vsplit",
+  prompt_height = 6,
+  submit_delay = 30,
+  bracketed_paste = true,
+  checktime = true,
+  keymaps = true,
+}
+
+---@param opts OmpTermConfig?
+function M.setup(opts)
+  M.config = vim.tbl_deep_extend("force", M.config, opts or {})
+end
+
+---@return string
+function M.exe()
+  if M.config.exe then
+    return M.config.exe
+  end
+  if vim.fn.has("win32") == 1 then
+    local p = vim.fn.exepath("omp.exe")
+    if p ~= "" then
+      return p
+    end
+  end
+  return "omp"
+end
+
+--- Open the console, or focus the existing one when no arguments are given.
+---@param args string[] extra arguments for omp
+---@param force boolean? always start a new omp
+function M.open(args, force)
+  local console = require("omp_term.console")
+  local c = console.current()
+  if c and not force and #args == 0 then
+    console.focus(c)
+    return c
+  end
+  return console.open({ M.exe(), unpack(args) })
+end
+
+function M.toggle()
+  local console = require("omp_term.console")
+  local c = console.current()
+  if not c then
+    return M.open({})
+  end
+  local win = console.win_of(c.buf)
+  if win then
+    if c.prompt_win and vim.api.nvim_win_is_valid(c.prompt_win) then
+      vim.api.nvim_win_close(c.prompt_win, true)
+    end
+    vim.api.nvim_win_close(win, true)
+  else
+    console.focus(c)
+  end
+end
+
+--- Open the prompt split of the current console.
+function M.prompt()
+  local console = require("omp_term.console")
+  local c = console.current()
+  if not c then
+    return vim.notify("omp: no console; run :Omp first", vim.log.levels.WARN)
+  end
+  require("omp_term.prompt").open(c)
+end
+
+--- Reference a file (optionally a line range) in the prompt as `@path:l1-l2`.
+---@param range { [1]: integer, [2]: integer }? 1-based inclusive lines
+---@param text string? extra text appended after the reference
+function M.send(range, text)
+  local console = require("omp_term.console")
+  local c = console.current()
+  if not c then
+    return vim.notify("omp: no console; run :Omp first", vim.log.levels.WARN)
+  end
+  local buf = vim.api.nvim_get_current_buf()
+  local path = vim.api.nvim_buf_get_name(buf)
+  -- omp reads the file from disk, so unsaved and special buffers go through a snapshot.
+  if path == "" or vim.bo[buf].buftype ~= "" or vim.bo[buf].modified then
+    local ext = vim.fn.fnamemodify(path, ":e")
+    local tmp = vim.fn.tempname() .. (ext ~= "" and "." .. ext or "")
+    vim.fn.writefile(vim.api.nvim_buf_get_lines(buf, 0, -1, false), tmp)
+    path = tmp
+  end
+  path = vim.fs.normalize(path)
+  local rel = vim.fs.relpath(vim.fs.normalize(c.cwd), path) or path
+  local ref = "@" .. rel
+  if range then
+    ref = ref .. (":%d-%d"):format(range[1], range[2])
+  end
+  require("omp_term.prompt").append(c, ref .. (text and text ~= "" and (" " .. text) or " "))
+end
+
+function M.attach()
+  require("omp_term.attach").attach()
+end
+
+return M

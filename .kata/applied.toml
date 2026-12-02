@@ -1,0 +1,76 @@
+preset = "github.com/yukimemi/pj-presets:nvim"
+applied_at = "2026-12-02T14:45:32.2206538Z"
+
+[[templates]]
+source = "github.com/yukimemi/pj-base"
+rev = "fde196ac259b1acde901d0cbc91516ae2fbd7bfb"
+version = "0.18.0"
+
+[[templates]]
+source = "github.com/yukimemi/pj-nvim"
+rev = "21e89d4965af92556f58cea4a80469e86d87fe9e"
+version = "0.1.0"
+
+[files.".agents/skills/renri/SKILL.md"]
+once_applied = true
+
+[files.".claude/skills/renri/SKILL.md"]
+once_applied = true
+
+[files.".editorconfig"]
+content_hash = "df3d6e27040e82c12677ac073ca9676cc92bffa2cb1b875bfe63d12b4dd1135b"
+
+[files.".gemini/settings.json"]
+content_hash = "486c974de88903113ed99b4e643432b7050e88f1031276f5263e8da7b43fe11e"
+
+[files.".gitattributes"]
+content_hash = "6d380d1ecc2f882c2011429d548a6f3c774b74f0c757d884453e4667172acc2a"
+
+[files.".github/workflows/apm-bump.yml"]
+content_hash = "0a0c9c6b744b1fe50665481a003c5b595922e2c811428b6cb35bfb8e79434c15"
+
+[files.".github/workflows/ci.yml"]
+content_hash = "75463bc53b70c56b77426ea90445d59ac9de1f6d3ca3ebad0b185c84dfc2786f"
+
+[files.".github/workflows/kata-apply.yml"]
+content_hash = "c47add76ce8c17a0fff04bc18d2bbd8fe8c3cd03cd93fbe24a16ec4ba162aff4"
+
+[files.".gitignore"]
+content_hash = "4bebd1c3417c33f9d1c51f011694f6d82b098bbb1a5a102ba56e97ab01a866ef"
+
+[files.".kata/vars.toml"]
+once_applied = true
+
+[files.".stylua.toml"]
+content_hash = "7f28594ddc3ea22d04619cdafab44c597e555f9f9d396100b417fde702b4bfd0"
+
+[files.".styluaignore"]
+once_applied = true
+
+[files."AGENTS.md"]
+content_hash = "24c56815818500f0a64ad9f9c5b9b0a18a1e08e688e11fdb6c418891bdc4cdb7"
+
+[files."GEMINI.md"]
+content_hash = "3670f70a2f0be4013926bab6e878b90a42ad64c17899080aef4d193b246fa390"
+
+[files.LICENSE]
+once_applied = true
+
+[files."OPENCODE.md"]
+content_hash = "11993dc7feec5fca8e83934f135de33879b88f100c48aeba0729de2f57a11a48"
+
+[files."apm.lock.yaml"]
+once_applied = true
+
+[files."apm.yml"]
+once_applied = true
+
+[files."opencode.json"]
+content_hash = "2ada1cf4347db9e98fadd67ca72cd9e29042c5bf6ab719d666b5d71f97663e81"
+
+[files."renovate.json"]
+content_hash = "06539fffe7eee0c593416ce803e5aa2628529fd01fe68bee310da52783c5fc38"
+once_applied = true
+
+[files."renri.toml"]
+content_hash = "bf0708e919520f39120cd83b7ed2b60b6933515665c6603597e69b505cbfe07c"

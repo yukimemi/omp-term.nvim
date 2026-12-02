@@ -1,0 +1,222 @@
+local M = {}
+
+---@class OmpConsole
+---@field buf integer terminal buffer
+---@field job integer
+---@field cwd string
+---@field prompt_buf integer?
+---@field prompt_win integer?
+---@type table<integer, OmpConsole>
+local consoles = {}
+local last_buf
+local augroup
+
+local function cfg()
+  return require("omp_term").config
+end
+
+---@param c OmpConsole?
+---@return boolean
+local function alive(c)
+  return c ~= nil and vim.api.nvim_buf_is_valid(c.buf)
+end
+
+---@param buf integer
+---@return integer? win in the current tabpage showing `buf`
+function M.win_of(buf)
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_buf(w) == buf then
+      return w
+    end
+  end
+end
+
+---@param buf integer
+---@return OmpConsole?
+function M.get(buf)
+  return consoles[buf]
+end
+
+--- The console the user means: the one under the cursor (or its prompt), else a visible one, else the last used.
+---@return OmpConsole?
+function M.current()
+  local cur = vim.api.nvim_get_current_buf()
+  local c = consoles[cur] or consoles[vim.b[cur].omp_console]
+  if alive(c) then
+    return c
+  end
+  if alive(consoles[last_buf]) and M.win_of(last_buf) then
+    return consoles[last_buf]
+  end
+  for _, other in pairs(consoles) do
+    if alive(other) and M.win_of(other.buf) then
+      return other
+    end
+  end
+  if alive(consoles[last_buf]) then
+    return consoles[last_buf]
+  end
+  for _, other in pairs(consoles) do
+    if alive(other) then
+      return other
+    end
+  end
+end
+
+local function ensure_autocmds()
+  if augroup then
+    return
+  end
+  augroup = vim.api.nvim_create_augroup("omp_term", { clear = true })
+  vim.api.nvim_create_autocmd({ "FocusGained", "TermLeave", "BufEnter" }, {
+    group = augroup,
+    callback = function()
+      if cfg().checktime and next(consoles) and vim.fn.getcmdwintype() == "" then
+        vim.cmd("silent! checktime")
+      end
+    end,
+  })
+  -- The prompt split only makes sense next to its console.
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = augroup,
+    callback = function()
+      vim.schedule(function()
+        for _, c in pairs(consoles) do
+          local pw = c.prompt_win
+          if pw and vim.api.nvim_win_is_valid(pw) and not M.win_of(c.buf) then
+            pcall(vim.api.nvim_win_close, pw, true)
+          end
+        end
+      end)
+    end,
+  })
+end
+
+---@param c OmpConsole
+---@return integer win
+function M.show(c)
+  vim.cmd(cfg().opener)
+  local win = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_buf(win, c.buf)
+  return win
+end
+
+---@param c OmpConsole
+function M.focus(c)
+  local win = M.win_of(c.buf) or M.show(c)
+  vim.api.nvim_set_current_win(win)
+  last_buf = c.buf
+  vim.cmd("startinsert")
+end
+
+---@param buf integer
+---@param code integer
+local function on_exit(buf, code)
+  local c = consoles[buf]
+  consoles[buf] = nil
+  if last_buf == buf then
+    last_buf = nil
+  end
+  if c and c.prompt_win and vim.api.nvim_win_is_valid(c.prompt_win) then
+    pcall(vim.api.nvim_win_close, c.prompt_win, true)
+  end
+  -- A clean exit leaves nothing to read; a crash keeps its output on screen.
+  if code == 0 and vim.api.nvim_buf_is_valid(buf) then
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  end
+end
+
+---@param cmd string[]
+---@return OmpConsole?
+function M.open(cmd)
+  ensure_autocmds()
+  vim.cmd(cfg().opener)
+  local win = vim.api.nvim_get_current_win()
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_win_set_buf(win, buf)
+  local cwd = vim.uv.cwd() or "."
+  local ok, job = pcall(function()
+    local id
+    vim.api.nvim_buf_call(buf, function()
+      id = vim.fn.jobstart(cmd, {
+        term = true,
+        cwd = cwd,
+        on_exit = function(_, code)
+          vim.schedule(function()
+            on_exit(buf, code)
+          end)
+        end,
+      })
+    end)
+    return id
+  end)
+  if not ok or job <= 0 then
+    pcall(vim.api.nvim_win_close, win, true)
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    vim.notify("omp: failed to start `" .. table.concat(cmd, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
+    return nil
+  end
+  local c = { buf = buf, job = job, cwd = cwd }
+  consoles[buf] = c
+  last_buf = buf
+  if cfg().keymaps then
+    vim.keymap.set("n", "<CR>", function()
+      require("omp_term").prompt()
+    end, { buffer = buf, desc = "omp: open prompt" })
+  end
+  vim.cmd("startinsert")
+  return c
+end
+
+--- Write raw bytes to omp's terminal input.
+---@param c OmpConsole
+---@param data string
+---@return boolean
+function M.send(c, data)
+  if data == "" then
+    return true
+  end
+  if not alive(c) or vim.fn.chansend(c.job, data) == 0 then
+    vim.notify("omp: console is not accepting input", vim.log.levels.ERROR)
+    return false
+  end
+  return true
+end
+
+---@param text string
+---@return string
+local function as_paste(text)
+  if cfg().bracketed_paste then
+    return "\27[200~" .. text .. "\27[201~"
+  end
+  return text
+end
+
+--- Put text into omp's composer without submitting it.
+---@param c OmpConsole
+---@param text string
+function M.paste(c, text)
+  if text ~= "" then
+    M.send(c, as_paste(text))
+  end
+end
+
+--- Send text and press Enter in omp.
+---@param c OmpConsole
+---@param text string
+function M.submit(c, text)
+  if not M.send(c, as_paste(text)) then
+    return
+  end
+  vim.defer_fn(function()
+    if alive(c) then
+      M.send(c, "\r")
+      local win = M.win_of(c.buf)
+      if win then
+        pcall(vim.api.nvim_win_set_cursor, win, { vim.api.nvim_buf_line_count(c.buf), 0 })
+      end
+    end
+  end, cfg().submit_delay)
+end
+
+return M
