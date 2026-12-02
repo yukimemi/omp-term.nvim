@@ -8,25 +8,23 @@ if vim.fn.has("nvim-0.11") == 0 then
   return
 end
 
-local cmd = vim.api.nvim_create_user_command
-
-cmd("Omp", function(opts)
+vim.api.nvim_create_user_command("Omp", function(opts)
   require("omp_term").open(opts.fargs, opts.bang)
 end, { nargs = "*", bang = true, desc = "Open omp (or focus it); ! always starts a new one" })
 
-cmd("OmpToggle", function()
+vim.api.nvim_create_user_command("OmpToggle", function()
   require("omp_term").toggle()
 end, { desc = "Show or hide the omp console" })
 
-cmd("OmpPrompt", function()
+vim.api.nvim_create_user_command("OmpPrompt", function()
   require("omp_term").prompt()
 end, { desc = "Open the omp prompt" })
 
-cmd("OmpSend", function(opts)
+vim.api.nvim_create_user_command("OmpSend", function(opts)
   local range = opts.range > 0 and { opts.line1, opts.line2 } or nil
   require("omp_term").send(range, opts.args)
 end, { range = true, nargs = "*", desc = "Add an @file[:range] reference to the omp prompt" })
 
-cmd("OmpAttach", function()
+vim.api.nvim_create_user_command("OmpAttach", function()
   require("omp_term").attach()
 end, { desc = "Join a running omp session published by `omp collab`" })
