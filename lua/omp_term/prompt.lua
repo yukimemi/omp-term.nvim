@@ -125,6 +125,8 @@ function M.open(c, opts)
     })
   else
     vim.api.nvim_set_current_win(pw)
+    -- Coming back from the console's Normal mode leaves its cursor mid-scrollback, where it stops tailing output.
+    console.follow(c)
   end
   if opts.startinsert ~= false then
     vim.cmd("startinsert!")
