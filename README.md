@@ -14,6 +14,10 @@ denops, no daemon, no omp extension.
 omp's own TUI runs unmodified inside the terminal, so everything it draws keeps working: `ask` choice dialogs, the
 interactive shell it opens for you, clipboard image paste, `/` commands.
 
+![omp-term.nvim demo](vhs/demo.gif)
+
+<sub>Regenerate with `bash vhs/regen.sh` (Docker + `OPENROUTER_API_KEY`).</sub>
+
 ## Requirements
 
 - Neovim >= 0.11
