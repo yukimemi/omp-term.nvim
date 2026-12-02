@@ -25,6 +25,10 @@ vim.api.nvim_create_user_command("OmpSend", function(opts)
   require("omp_term").send(range, opts.args)
 end, { range = true, nargs = "*", desc = "Add an @file[:range] reference to the omp prompt" })
 
+vim.api.nvim_create_user_command("OmpSwitch", function()
+  require("omp_term").switch()
+end, { desc = "Pick an omp console and focus it" })
+
 vim.api.nvim_create_user_command("OmpAttach", function()
   require("omp_term").attach()
 end, { desc = "Join a running omp session published by `omp collab`" })

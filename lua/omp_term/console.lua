@@ -4,6 +4,7 @@ local M = {}
 ---@field buf integer terminal buffer
 ---@field job integer
 ---@field cwd string
+---@field cmd string[]
 ---@field prompt_buf integer?
 ---@field prompt_win integer?
 ---@type table<integer, OmpConsole>
@@ -61,6 +62,21 @@ function M.current()
       return other
     end
   end
+end
+
+--- Live consoles in creation order (buffer number).
+---@return OmpConsole[]
+function M.list()
+  local out = {}
+  for _, c in pairs(consoles) do
+    if alive(c) then
+      out[#out + 1] = c
+    end
+  end
+  table.sort(out, function(a, b)
+    return a.buf < b.buf
+  end)
+  return out
 end
 
 local function ensure_autocmds()
@@ -156,7 +172,7 @@ function M.open(cmd)
     vim.notify("omp: failed to start `" .. table.concat(cmd, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
     return nil
   end
-  local c = { buf = buf, job = job, cwd = cwd }
+  local c = { buf = buf, job = job, cwd = cwd, cmd = cmd }
   consoles[buf] = c
   last_buf = buf
   if cfg().keymaps then

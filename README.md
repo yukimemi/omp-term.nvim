@@ -37,7 +37,7 @@ to change the defaults below.
 Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpToggle", "OmpPrompt", "OmpSend", "OmpAttach" } }
+{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpToggle", "OmpSwitch", "OmpPrompt", "OmpSend", "OmpAttach" } }
 ```
 
 ## Commands
@@ -45,6 +45,7 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | Command | Action |
 | --- | --- |
 | `:Omp [args]` | Open omp in a split, or focus the existing one. `:Omp!` always starts a new one |
+| `:OmpSwitch` | Pick one of several omp consoles and focus it (also reopens a hidden one) |
 | `:OmpToggle` | Show or hide the console |
 | `:OmpPrompt` | Open the prompt buffer under the console |
 | `:[range]OmpSend [text]` | Add an `@file[:l1-l2]` reference to the prompt. Unsaved buffers are snapshotted to a temp file |

@@ -106,6 +106,30 @@ function M.send(range, text)
   require("omp_term.prompt").append(c, ref .. (text and text ~= "" and (" " .. text) or " "))
 end
 
+--- Pick a console and focus it, reopening its window if it is hidden.
+function M.switch()
+  local console = require("omp_term.console")
+  local list = console.list()
+  if #list == 0 then
+    return vim.notify("omp: no console; run :Omp first", vim.log.levels.WARN)
+  end
+  if #list == 1 then
+    return console.focus(list[1])
+  end
+  vim.ui.select(list, {
+    prompt = "omp console",
+    format_item = function(c)
+      local title = vim.b[c.buf].term_title
+      local what = (title and title ~= "") and title or table.concat(c.cmd, " ", 2)
+      return ("[%s] %s  %s"):format(console.win_of(c.buf) and "shown" or "hidden", what, c.cwd)
+    end,
+  }, function(c)
+    if c and vim.api.nvim_buf_is_valid(c.buf) then
+      console.focus(c)
+    end
+  end)
+end
+
 function M.attach()
   require("omp_term.attach").attach()
 end
