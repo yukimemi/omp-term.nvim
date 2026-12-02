@@ -103,6 +103,7 @@ function M.open(c, opts)
       win = cw,
       height = require("omp_term").config.prompt_height,
     })
+    console.follow(c)
     vim.wo[pw].winfixheight = true
     vim.wo[pw].wrap = true
     vim.wo[pw].linebreak = true
@@ -110,6 +111,15 @@ function M.open(c, opts)
     vim.wo[pw].relativenumber = false
     vim.wo[pw].signcolumn = "no"
     c.prompt_win = pw
+    vim.api.nvim_create_autocmd("WinClosed", {
+      pattern = tostring(pw),
+      once = true,
+      callback = function()
+        vim.schedule(function()
+          console.follow(c)
+        end)
+      end,
+    })
   else
     vim.api.nvim_set_current_win(pw)
   end

@@ -188,6 +188,23 @@ function M.open(cmd)
   return c
 end
 
+--- Scroll the console window to the end of the output. Splitting or closing the prompt resizes the
+--- terminal, which otherwise leaves a Normal-mode view at the top of the scrollback.
+---@param c OmpConsole
+function M.follow(c)
+  local function go()
+    local win = alive(c) and M.win_of(c.buf)
+    if win then
+      vim.api.nvim_win_call(win, function()
+        vim.cmd("normal! G")
+      end)
+    end
+  end
+  go()
+  -- The terminal repaints asynchronously after the resize.
+  vim.defer_fn(go, 50)
+end
+
 --- Write raw bytes to omp's terminal input.
 ---@param c OmpConsole
 ---@param data string
