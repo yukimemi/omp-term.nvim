@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 180" width="640" height="180" role="img" aria-label="omp-term.nvim">
+  <title>omp-term.nvim</title>
+  <rect x="10" y="10" width="160" height="160" rx="28" fill="#1f2335"/>
+  <rect x="10" y="10" width="160" height="36" rx="28" fill="#2a2f45"/>
+  <rect x="10" y="30" width="160" height="16" fill="#2a2f45"/>
+  <circle cx="34" cy="28" r="6" fill="#f7768e"/>
+  <circle cx="54" cy="28" r="6" fill="#e0af68"/>
+  <circle cx="74" cy="28" r="6" fill="#57a143"/>
+  <path d="M34 78 L58 96 L34 114" fill="none" stroke="#57a143" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M82 80 H146 M98 80 V138 M130 80 V138 Q130 146 140 146 H146" fill="none" stroke="#7aa2f7" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="195" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="52" font-weight="700" fill="#7aa2f7">omp-term<tspan fill="#57a143">.nvim</tspan></text>
+  <text x="197" y="130" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" fill="#8b90a8">omp inside Neovim, prompts in a buffer</text>
+</svg>
