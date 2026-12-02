@@ -1,48 +1,77 @@
 # omp-term.nvim
 
-Run [omp](https://omp.sh) in a Neovim terminal buffer and write your prompts in a real Neovim buffer. Pure Lua, no
-daemon, no omp extension.
+[![CI](https://github.com/yukimemi/omp-term.nvim/actions/workflows/ci.yml/badge.svg)](https://github.com/yukimemi/omp-term.nvim/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/yukimemi/omp-term.nvim/blob/main/LICENSE)
+[![Neovim 0.11+](https://img.shields.io/badge/Neovim-0.11+-57A143?logo=neovim&logoColor=white)](https://neovim.io)
+
+Run [omp](https://omp.sh) in a Neovim terminal buffer and write your prompts in a real Neovim buffer. Pure Lua: no
+denops, no daemon, no omp extension.
 
 omp's own TUI runs unmodified inside the terminal, so everything it draws keeps working: `ask` choice dialogs, the
 interactive shell it opens for you, clipboard image paste, `/` commands.
 
 ## Requirements
 
-- Neovim 0.11+
+- Neovim >= 0.11
 - `omp` on `PATH` (on Windows `omp.exe` is preferred over the `omp.cmd` wrapper; set `exe` to override)
 
-## Usage
+## Install
 
-| Command             | Effect                                                                                       |
-| ------------------- | -------------------------------------------------------------------------------------------- |
-| `:Omp [args]`       | Open omp in a split, or focus the existing one. `:Omp!` always starts a new one              |
-| `:OmpToggle`        | Show or hide the console                                                                     |
-| `:OmpPrompt`        | Open the prompt buffer under the console                                                     |
-| `:[range]OmpSend`   | Add an `@file[:l1-l2]` reference to the prompt (unsaved buffers are snapshotted to a temp file) |
-| `:OmpAttach`        | Pick a running omp session (`omp collab list`) and join it (`omp join`)                      |
+With [rvpm](https://github.com/yukimemi/rvpm) (recommended):
 
-Typing goes straight to omp while the cursor is in the console in Terminal mode. Use `<C-\><C-n>` to leave it.
+```sh
+rvpm add yukimemi/omp-term.nvim --on-cmd '/^Omp.*$/'
+```
 
-### Prompt buffer
+Or in `config.toml`:
 
-Press `<CR>` in the console's Normal mode (or run `:OmpPrompt`) to edit a prompt with all of Vim's editing.
+```toml
+[[plugins]]
+url = "https://github.com/yukimemi/omp-term.nvim"
+on_cmd = ["/^Omp.*$/"]
+```
 
-| Key                  | Mode | Effect                                                                         |
-| -------------------- | ---- | ------------------------------------------------------------------------------ |
-| `<CR>`               | n    | Send the prompt and press Enter in omp                                         |
-| `<C-s>`              | i    | Same, from Insert mode                                                         |
-| `<C-v>` / `<M-v>`    | n, i | Move the draft into omp's composer, then press omp's clipboard-paste key       |
-| `<C-c>`              | n    | Send `Esc` to omp (interrupt the agent)                                        |
-| `q`                  | n    | Close the prompt                                                               |
+No `setup()` call is required. Add `setup = {}` (rvpm >= 3.48.0) or pass options, e.g. `setup = { opener = "botright 80vsplit" }`,
+to change the defaults below.
+
+Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
+
+```lua
+{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpToggle", "OmpPrompt", "OmpSend", "OmpAttach" } }
+```
+
+## Commands
+
+| Command | Action |
+| --- | --- |
+| `:Omp [args]` | Open omp in a split, or focus the existing one. `:Omp!` always starts a new one |
+| `:OmpToggle` | Show or hide the console |
+| `:OmpPrompt` | Open the prompt buffer under the console |
+| `:[range]OmpSend [text]` | Add an `@file[:l1-l2]` reference to the prompt. Unsaved buffers are snapshotted to a temp file |
+| `:OmpAttach` | Pick a running omp session (`omp collab list`) and join it (`omp join`) |
+
+While the cursor is in the console in Terminal mode, typing goes straight to omp. Leave it with `<C-\><C-n>`.
+
+## Prompt buffer
+
+Press `<CR>` in the console's Normal mode (or run `:OmpPrompt`) to write a prompt with all of Vim's editing.
+
+| Key | Mode | Action |
+| --- | --- | --- |
+| `<CR>` | n | Send the prompt and press Enter in omp |
+| `<C-s>` | i | Same, from Insert mode |
+| `<C-v>` / `<M-v>` | n, i | Move the draft into omp's composer, then press omp's clipboard-paste key |
+| `<C-c>` | n | Send `Esc` to omp (interrupt the agent) |
+| `q` | n | Close the prompt |
 
 `<C-v>` puts the draft into omp's composer first, so an image chip lands after the text you typed before it. Multi-line
-prompts are sent as a bracketed paste so a newline does not submit early.
+prompts are sent as a bracketed paste, so a newline does not submit early.
 
 On Windows Terminal, `Ctrl+V` may be taken by the terminal before Neovim sees it. Use `<M-v>`.
 
-### Attaching to a running session
+## Attaching to a running session
 
-`:OmpAttach` lists sessions published by `omp collab list`. Publish every session automatically with:
+`:OmpAttach` lists the sessions published by `omp collab list`. Publish every session automatically with:
 
 ```sh
 omp config set collab.autoStart control
@@ -54,8 +83,6 @@ omp with `:Omp` when you want that shell.
 
 ## Configuration
 
-`setup()` is optional.
-
 ```lua
 require("omp_term").setup({
   exe = nil,                  -- omp executable
@@ -64,8 +91,19 @@ require("omp_term").setup({
   submit_delay = 30,          -- ms between the pasted text and Enter
   bracketed_paste = true,
   checktime = true,           -- reload files omp edited when focus returns
-  keymaps = true,
+  keymaps = true,             -- buffer-local keymaps above
 })
+```
+
+## Lua API
+
+```lua
+local omp = require("omp_term")
+omp.open({ "--continue" })  -- same as :Omp --continue
+omp.toggle()
+omp.prompt()
+omp.send({ 5, 20 }, "review this")
+omp.attach()
 ```
 
 ## License
