@@ -8,6 +8,7 @@ local M = {}
 ---@field bracketed_paste boolean wrap sent text in bracketed paste so newlines do not submit early
 ---@field checktime boolean run :checktime when focus returns, so files omp edited are reloaded
 ---@field keymaps boolean define the buffer-local keymaps
+---@field terminal_normal string? extra Terminal-mode key that leaves to Normal mode, e.g. "<Esc><Esc>" (default: only <C-\\><C-n>)
 M.config = {
   exe = nil,
   opener = "botright vsplit",
@@ -16,6 +17,7 @@ M.config = {
   bracketed_paste = true,
   checktime = true,
   keymaps = true,
+  terminal_normal = nil,
 }
 
 ---@param opts OmpTermConfig?

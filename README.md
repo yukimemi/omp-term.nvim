@@ -50,7 +50,8 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | `:[range]OmpSend [text]` | Add an `@file[:l1-l2]` reference to the prompt. Unsaved buffers are snapshotted to a temp file |
 | `:OmpAttach` | Pick a running omp session (`omp collab list`) and join it (`omp join`) |
 
-While the cursor is in the console in Terminal mode, typing goes straight to omp. Leave it with `<C-\><C-n>`.
+While the cursor is in the console in Terminal mode, typing goes straight to omp. Leave it with `<C-\><C-n>`, or set
+`terminal_normal` (see Configuration) to use another key.
 
 ## Prompt buffer
 
@@ -68,6 +69,10 @@ Press `<CR>` in the console's Normal mode (or run `:OmpPrompt`) to write a promp
 prompts are sent as a bracketed paste, so a newline does not submit early.
 
 On Windows Terminal, `Ctrl+V` may be taken by the terminal before Neovim sees it. Use `<M-v>`.
+
+`terminal_normal = "<Esc>"` works, but then omp never receives a bare `Esc` (interrupt, closing dialogs) from the console;
+send it from the prompt with `<C-c>` instead. `"<Esc><Esc>"` keeps both, at the cost of a `timeoutlen` delay before a
+single `Esc` reaches omp. `<C-[>` is the same byte as `<Esc>` in a terminal, so it cannot be mapped separately.
 
 ## Attaching to a running session
 
@@ -92,6 +97,7 @@ require("omp_term").setup({
   bracketed_paste = true,
   checktime = true,           -- reload files omp edited when focus returns
   keymaps = true,             -- buffer-local keymaps above
+  terminal_normal = nil,      -- extra key to leave Terminal mode, e.g. "<Esc><Esc>"
 })
 ```
 

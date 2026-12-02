@@ -164,6 +164,10 @@ function M.open(cmd)
       require("omp_term").prompt()
     end, { buffer = buf, desc = "omp: open prompt" })
   end
+  local leave = cfg().terminal_normal
+  if leave and cfg().keymaps then
+    vim.keymap.set("t", leave, [[<C-\><C-n>]], { buffer = buf, desc = "omp: leave Terminal mode" })
+  end
   vim.cmd("startinsert")
   return c
 end
