@@ -12,6 +12,10 @@ vim.api.nvim_create_user_command("Omp", function(opts)
   require("omp_term").open(opts.fargs, opts.bang)
 end, { nargs = "*", bang = true, desc = "Open omp (or focus it); ! always starts a new one" })
 
+vim.api.nvim_create_user_command("OmpRepo", function(opts)
+  require("omp_term").open_in_repo(opts.fargs)
+end, { nargs = "*", desc = "Pick a git repo under `repo_root` and start a new omp there" })
+
 vim.api.nvim_create_user_command("OmpToggle", function()
   require("omp_term").toggle()
 end, { desc = "Show or hide the omp console" })

@@ -143,14 +143,15 @@ local function on_exit(buf, code)
 end
 
 ---@param cmd string[]
+---@param cwd string? working directory for omp; default Neovim's cwd
 ---@return OmpConsole?
-function M.open(cmd)
+function M.open(cmd, cwd)
   ensure_autocmds()
   vim.cmd(cfg().opener)
   local win = vim.api.nvim_get_current_win()
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(win, buf)
-  local cwd = vim.uv.cwd() or "."
+  cwd = cwd or vim.uv.cwd() or "."
   local ok, job = pcall(function()
     local id
     vim.api.nvim_buf_call(buf, function()

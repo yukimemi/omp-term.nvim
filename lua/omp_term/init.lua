@@ -12,6 +12,8 @@ local M = {}
 ---@field terminal_normal string? extra Terminal-mode key that leaves to Normal mode, e.g. "<Esc><Esc>" (default: only <C-\\><C-n>)
 ---@field ghost_rail string glyph that starts every row of omp's composer; locates the prediction on screen
 ---@field ghost_ignore string[] Lua patterns; a composer row matching one is a hint, not text (e.g. the thinking-effort hint)
+---@field repo_root string|string[]|nil directory (or directories) scanned for git repos by `:OmpRepo`, e.g. "~/src"
+---@field repo_depth integer how many directory levels below `repo_root` are searched for `.git`
 M.config = {
   exe = nil,
   opener = "botright vsplit",
@@ -24,6 +26,8 @@ M.config = {
   terminal_normal = nil,
   ghost_rail = "▎",
   ghost_ignore = { "to change thinking effort" },
+  repo_root = nil,
+  repo_depth = 4,
 }
 
 ---@param opts OmpTermConfig?
@@ -48,14 +52,81 @@ end
 --- Open the console, or focus the existing one when no arguments are given.
 ---@param args string[] extra arguments for omp
 ---@param force boolean? always start a new omp
-function M.open(args, force)
+---@param cwd string? directory to start omp in; implies a new omp
+function M.open(args, force, cwd)
   local console = require("omp_term.console")
   local c = console.current()
-  if c and not force and #args == 0 then
+  if c and not force and not cwd and #args == 0 then
     console.focus(c)
     return c
   end
-  return console.open({ M.exe(), unpack(args) })
+  return console.open({ M.exe(), unpack(args) }, cwd)
+end
+
+--- Collect git repositories below `dir`. A directory holding `.git` is a repo and is not descended into.
+---@param dir string
+---@param depth integer levels still allowed below `dir`
+---@param out string[]
+local function scan(dir, depth, out)
+  if vim.uv.fs_stat(dir .. "/.git") then
+    out[#out + 1] = dir
+    return
+  end
+  if depth <= 0 then
+    return
+  end
+  local handle = vim.uv.fs_scandir(dir)
+  if not handle then
+    return
+  end
+  while true do
+    local name, kind = vim.uv.fs_scandir_next(handle)
+    if not name then
+      break
+    end
+    if kind == "directory" and name:sub(1, 1) ~= "." then
+      scan(dir .. "/" .. name, depth - 1, out)
+    end
+  end
+end
+
+--- Git repositories found below `repo_root`, sorted.
+---@return string[]
+function M.repos()
+  local roots = M.config.repo_root
+  if type(roots) == "string" then
+    roots = { roots }
+  end
+  local out = {}
+  for _, root in ipairs(roots or {}) do
+    scan(vim.fs.normalize(root), M.config.repo_depth, out)
+  end
+  table.sort(out)
+  return out
+end
+
+--- Pick a repository below `repo_root` and start a new omp there.
+---@param args string[] extra arguments for omp
+function M.open_in_repo(args)
+  if not M.config.repo_root then
+    vim.notify("omp: set `repo_root` in setup() to use :OmpRepo", vim.log.levels.ERROR)
+    return
+  end
+  local repos = M.repos()
+  if #repos == 0 then
+    vim.notify("omp: no git repositories found under " .. vim.inspect(M.config.repo_root), vim.log.levels.WARN)
+    return
+  end
+  vim.ui.select(repos, {
+    prompt = "omp repo:",
+    format_item = function(path)
+      return vim.fn.fnamemodify(path, ":~")
+    end,
+  }, function(path)
+    if path then
+      M.open(args, true, path)
+    end
+  end)
 end
 
 function M.toggle()

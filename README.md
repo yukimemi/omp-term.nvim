@@ -37,7 +37,7 @@ to change the defaults below.
 Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpToggle", "OmpSwitch", "OmpPrompt", "OmpSend", "OmpAttach" } }
+{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpRepo", "OmpToggle", "OmpSwitch", "OmpPrompt", "OmpSend", "OmpAttach" } }
 ```
 
 ## Commands
@@ -45,6 +45,7 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | Command | Action |
 | --- | --- |
 | `:Omp [args]` | Open omp in a split, or focus the existing one. `:Omp!` always starts a new one |
+| `:OmpRepo [args]` | Pick a git repo under `repo_root` with `vim.ui.select` and start a new omp there |
 | `:OmpSwitch` | Pick one of several omp consoles and focus it (also reopens a hidden one) |
 | `:OmpToggle` | Show or hide the console |
 | `:OmpPrompt` | Open the prompt buffer under the console |
@@ -115,6 +116,8 @@ require("omp_term").setup({
   terminal_normal = nil,      -- extra key to leave Terminal mode, e.g. "<Esc><Esc>"
   ghost_rail = "▎",           -- glyph that starts omp's composer rows; locates the ghost text
   ghost_ignore = { "to change thinking effort" }, -- Lua patterns for composer rows that are hints, not text
+  repo_root = nil,            -- "~/src" or { "~/src", "~/work" }; scanned by :OmpRepo
+  repo_depth = 4,             -- levels below repo_root searched for .git (4 fits ~/src/github.com/owner/repo)
 })
 ```
 
