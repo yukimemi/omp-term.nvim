@@ -32,3 +32,7 @@ end, { desc = "Pick an omp console and focus it" })
 vim.api.nvim_create_user_command("OmpAttach", function()
   require("omp_term").attach()
 end, { desc = "Join a running omp session published by `omp collab`" })
+
+vim.api.nvim_create_user_command("OmpGhost", function()
+  require("omp_term").ghost()
+end, { desc = "Copy omp's composer ghost text into the prompt" })

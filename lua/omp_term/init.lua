@@ -10,6 +10,8 @@ local M = {}
 ---@field keymaps boolean define the buffer-local keymaps
 ---@field interrupt_key string key notation sent to omp by `<C-c>` in the prompt; match omp's `app.interrupt` (default Esc)
 ---@field terminal_normal string? extra Terminal-mode key that leaves to Normal mode, e.g. "<Esc><Esc>" (default: only <C-\\><C-n>)
+---@field ghost_rail string glyph that starts every row of omp's composer; locates the prediction on screen
+---@field ghost_ignore string[] Lua patterns; a composer row matching one is a hint, not text (e.g. the thinking-effort hint)
 M.config = {
   exe = nil,
   opener = "botright vsplit",
@@ -20,6 +22,8 @@ M.config = {
   keymaps = true,
   interrupt_key = "<Esc>",
   terminal_normal = nil,
+  ghost_rail = "▎",
+  ghost_ignore = { "to change thinking effort" },
 }
 
 ---@param opts OmpTermConfig?
@@ -130,6 +134,24 @@ function M.switch()
       console.focus(c)
     end
   end)
+end
+
+--- Copy the prediction (ghost text) shown in omp's composer into the prompt, without accepting it in omp.
+---@return string? text the prediction, or nil when none is shown
+function M.ghost()
+  local console = require("omp_term.console")
+  local c = console.current()
+  if not c then
+    vim.notify("omp: no console; run :Omp first", vim.log.levels.WARN)
+    return nil
+  end
+  local text = require("omp_term.ghost").read(c)
+  if not text then
+    vim.notify("omp: no ghost text found (check `ghost_rail`)", vim.log.levels.INFO)
+    return nil
+  end
+  require("omp_term.prompt").append(c, text)
+  return text
 end
 
 function M.attach()

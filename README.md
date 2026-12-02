@@ -50,6 +50,7 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | `:OmpPrompt` | Open the prompt buffer under the console |
 | `:[range]OmpSend [text]` | Add an `@file[:l1-l2]` reference to the prompt. Unsaved buffers are snapshotted to a temp file |
 | `:OmpAttach` | Pick a running omp session (`omp collab list`) and join it (`omp join`) |
+| `:OmpGhost` | Copy the prediction (ghost text) shown in omp's composer into the prompt, without accepting it in omp |
 
 While the cursor is in the console in Terminal mode, typing goes straight to omp. Leave it with `<C-\><C-n>`, or set
 `terminal_normal` (see Configuration) to use another key.
@@ -64,6 +65,7 @@ Press `<CR>` in the console's Normal mode (or run `:OmpPrompt`) to write a promp
 | `<C-s>` | i | Same, from Insert mode |
 | `<C-v>` / `<M-v>` | n, i | Move the draft into omp's composer, then press omp's clipboard-paste key |
 | `<C-c>` | n | Send omp's interrupt key (`interrupt_key`, default `Esc`) |
+| `<M-g>` | n, i | Same as `:OmpGhost` |
 | `q` | n | Close the prompt |
 
 `<C-v>` puts the draft into omp's composer first, so an image chip lands after the text you typed before it. Multi-line
@@ -75,6 +77,16 @@ On Windows Terminal, `Ctrl+V` may be taken by the terminal before Neovim sees it
 send it from the prompt with `<C-c>` instead. If you moved omp's interrupt off `Esc` (for example
 `app.interrupt: ctrl+c` in `~/.omp/agent/keybindings.yml`), set `interrupt_key = "<C-c>"` to match. `"<Esc><Esc>"` keeps both, at the cost of a `timeoutlen` delay before a
 single `Esc` reaches omp. `<C-[>` is the same byte as `<Esc>` in a terminal, so it cannot be mapped separately.
+
+## Ghost text
+
+omp's next-message prediction exists only on the terminal screen, so `:OmpGhost` reads it from the console buffer: the
+bottom-most run of rows that start with omp's composer rail (`ghost_rail`, default `▎`, from `composer.shape = rail`).
+Edit the result in the prompt, then send it. Nothing is accepted in omp. The composer must hold no draft of its own,
+which is the normal case when you write in the prompt buffer.
+
+If omp's layout differs (another `composer.shape`, a hint printed on the composer row), set `ghost_rail` to the glyph
+that opens the row and add Lua patterns for hint rows to `ghost_ignore`.
 
 ## Attaching to a running session
 
@@ -101,6 +113,8 @@ require("omp_term").setup({
   keymaps = true,             -- buffer-local keymaps above
   interrupt_key = "<Esc>",    -- what the prompt's <C-c> sends; match omp's app.interrupt
   terminal_normal = nil,      -- extra key to leave Terminal mode, e.g. "<Esc><Esc>"
+  ghost_rail = "▎",           -- glyph that starts omp's composer rows; locates the ghost text
+  ghost_ignore = { "to change thinking effort" }, -- Lua patterns for composer rows that are hints, not text
 })
 ```
 
@@ -112,6 +126,7 @@ omp.open({ "--continue" })  -- same as :Omp --continue
 omp.toggle()
 omp.prompt()
 omp.send({ 5, 20 }, "review this")
+omp.ghost()                 -- copy the composer's ghost text into the prompt; returns it
 omp.attach()
 ```
 
