@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="omp-term.nvim" width="480">
+</p>
+
 # omp-term.nvim
 
 [![CI](https://github.com/yukimemi/omp-term.nvim/actions/workflows/ci.yml/badge.svg)](https://github.com/yukimemi/omp-term.nvim/actions/workflows/ci.yml)
