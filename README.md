@@ -63,7 +63,7 @@ Press `<CR>` in the console's Normal mode (or run `:OmpPrompt`) to write a promp
 | `<CR>` | n | Send the prompt and press Enter in omp |
 | `<C-s>` | i | Same, from Insert mode |
 | `<C-v>` / `<M-v>` | n, i | Move the draft into omp's composer, then press omp's clipboard-paste key |
-| `<C-c>` | n | Send `Esc` to omp (interrupt the agent) |
+| `<C-c>` | n | Send omp's interrupt key (`interrupt_key`, default `Esc`) |
 | `q` | n | Close the prompt |
 
 `<C-v>` puts the draft into omp's composer first, so an image chip lands after the text you typed before it. Multi-line
@@ -72,7 +72,8 @@ prompts are sent as a bracketed paste, so a newline does not submit early.
 On Windows Terminal, `Ctrl+V` may be taken by the terminal before Neovim sees it. Use `<M-v>`.
 
 `terminal_normal = "<Esc>"` works, but then omp never receives a bare `Esc` (interrupt, closing dialogs) from the console;
-send it from the prompt with `<C-c>` instead. `"<Esc><Esc>"` keeps both, at the cost of a `timeoutlen` delay before a
+send it from the prompt with `<C-c>` instead. If you moved omp's interrupt off `Esc` (for example
+`app.interrupt: ctrl+c` in `~/.omp/agent/keybindings.yml`), set `interrupt_key = "<C-c>"` to match. `"<Esc><Esc>"` keeps both, at the cost of a `timeoutlen` delay before a
 single `Esc` reaches omp. `<C-[>` is the same byte as `<Esc>` in a terminal, so it cannot be mapped separately.
 
 ## Attaching to a running session
@@ -98,6 +99,7 @@ require("omp_term").setup({
   bracketed_paste = true,
   checktime = true,           -- reload files omp edited when focus returns
   keymaps = true,             -- buffer-local keymaps above
+  interrupt_key = "<Esc>",    -- what the prompt's <C-c> sends; match omp's app.interrupt
   terminal_normal = nil,      -- extra key to leave Terminal mode, e.g. "<Esc><Esc>"
 })
 ```

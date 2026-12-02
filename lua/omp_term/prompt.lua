@@ -66,9 +66,9 @@ local function set_keymaps(pb)
   map("n", "<C-c>", function()
     local c = owner(pb)
     if c then
-      console.send(c, "\27")
+      console.send(c, vim.keycode(cfg.interrupt_key))
     end
-  end, "omp: send Esc (interrupt)")
+  end, "omp: interrupt the agent")
   map("n", "q", "<Cmd>close<CR>", "omp: close prompt")
 end
 
