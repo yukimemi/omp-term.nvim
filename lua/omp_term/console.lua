@@ -39,9 +39,13 @@ function M.get(buf)
 end
 
 --- The console the user means: the one under the cursor (or its prompt), else a visible one, else the last used.
+--- Under the cursor of a crashed console there is none: acting on another console would send the text elsewhere.
 ---@return OmpConsole?
 function M.current()
   local cur = vim.api.nvim_get_current_buf()
+  if vim.b[cur].omp_exited then
+    return nil
+  end
   local c = consoles[cur] or consoles[vim.b[cur].omp_console]
   if alive(c) then
     return c
@@ -137,8 +141,13 @@ local function on_exit(buf, code)
     pcall(vim.api.nvim_win_close, c.prompt_win, true)
   end
   -- A clean exit leaves nothing to read; a crash keeps its output on screen.
-  if code == 0 and vim.api.nvim_buf_is_valid(buf) then
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  if code == 0 then
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  else
+    vim.b[buf].omp_exited = true
   end
 end
 
