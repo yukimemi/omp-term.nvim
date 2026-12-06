@@ -52,8 +52,8 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 | Command | Action |
 | --- | --- |
-| `:Omp [args]` | Open omp in a split, or focus the existing one. `:Omp!` always starts a new one |
-| `:OmpRepo [args]` | Pick a git repo under `repo_root` with `vim.ui.select` and start a new omp there |
+| `:Omp [args]` | Open omp in a split, or focus the existing one. `:Omp!` always starts a new one. Tab-completes CLI flags |
+| `:OmpRepo [args]` | Pick a git repo under `repo_root` with `vim.ui.select` and start a new omp there. Tab-completes CLI flags |
 | `:OmpSwitch` | Pick one of several omp consoles and focus it (also reopens a hidden one) |
 | `:OmpSessions` | Toggle a sidebar of running consoles and saved sessions across projects |
 | `:OmpToggle` | Show or hide the console |
