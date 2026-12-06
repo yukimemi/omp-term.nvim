@@ -42,6 +42,15 @@ function M.win_of(buf)
   end
 end
 
+---@param c OmpConsole
+---@return integer?
+function M.prompt_win(c)
+  local win = c.prompt_win
+  if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == c.prompt_buf then
+    return win
+  end
+end
+
 ---@param buf integer
 ---@return OmpConsole?
 function M.get(buf)
@@ -172,8 +181,8 @@ local function ensure_autocmds()
     callback = function()
       vim.schedule(function()
         for _, c in pairs(consoles) do
-          local pw = c.prompt_win
-          if pw and vim.api.nvim_win_is_valid(pw) and not M.win_of(c.buf) then
+          local pw = M.prompt_win(c)
+          if pw and not M.win_of(c.buf) then
             pcall(vim.api.nvim_win_close, pw, true)
           end
         end
@@ -199,8 +208,8 @@ function M.show(c)
     and vim.api.nvim_get_current_tabpage() == vim.api.nvim_win_get_tabpage(owner_win)
     and not M.win_of(owner.buf)
   then
-    local pw = owner.prompt_win
-    if pw and vim.api.nvim_win_is_valid(pw) then
+    local pw = M.prompt_win(owner)
+    if pw then
       vim.api.nvim_win_close(pw, true)
     end
   end
@@ -227,8 +236,9 @@ local function on_exit(buf, code)
   if last_buf == buf then
     last_buf = nil
   end
-  if c and c.prompt_win and vim.api.nvim_win_is_valid(c.prompt_win) then
-    pcall(vim.api.nvim_win_close, c.prompt_win, true)
+  local pw = c and M.prompt_win(c)
+  if pw then
+    pcall(vim.api.nvim_win_close, pw, true)
   end
   -- A clean exit leaves nothing to read; a crash keeps its output on screen.
   if not vim.api.nvim_buf_is_valid(buf) then
