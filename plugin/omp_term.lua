@@ -8,13 +8,56 @@ if vim.fn.has("nvim-0.11") == 0 then
   return
 end
 
-vim.api.nvim_create_user_command("Omp", function(opts)
-  require("omp_term").open(opts.fargs, opts.bang)
-end, { nargs = "*", bang = true, desc = "Open omp (or focus it); ! always starts a new one" })
+local flags_by_exe = {}
+
+local function complete_flags(arglead)
+  local exe = require("omp_term").exe()
+  local flags = flags_by_exe[exe]
+  if not flags then
+    local ok, result = pcall(function()
+      return vim.system({ exe, "--help" }, { text = true, timeout = 2000 }):wait()
+    end)
+    if not ok or result.code ~= 0 then
+      return {}
+    end
+
+    flags = {}
+    local in_flags = false
+    for line in result.stdout:gmatch("[^\r\n]+") do
+      if line == "FLAGS" then
+        in_flags = true
+      elseif in_flags then
+        if not line:match("^%s") then
+          break
+        end
+        local names = line:match("^%s+(-.-)%s%s+") or line:match("^%s+(-.*)$")
+        if names then
+          for flag in names:gmatch("%-%-?[%w][%w-]*") do
+            flags[#flags + 1] = flag
+          end
+        end
+      end
+    end
+    table.sort(flags)
+    flags_by_exe[exe] = flags
+  end
+
+  return vim.tbl_filter(function(flag)
+    return vim.startswith(flag, arglead)
+  end, flags)
+end
+
+vim.api.nvim_create_user_command(
+  "Omp",
+  function(opts)
+    require("omp_term").open(opts.fargs, opts.bang)
+  end,
+  { nargs = "*", bang = true, complete = complete_flags, desc = "Open omp (or focus it); ! always starts a new one" }
+)
 
 vim.api.nvim_create_user_command("OmpRepo", function(opts)
   require("omp_term").open_in_repo(opts.fargs)
-end, { nargs = "*", desc = "Pick a git repo under `repo_root` and start a new omp there" })
+end, { nargs = "*", complete = complete_flags, desc = "Pick a git repo under `repo_root` and start a new omp there" })
 
 vim.api.nvim_create_user_command("OmpToggle", function()
   require("omp_term").toggle()
