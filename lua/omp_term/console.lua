@@ -235,7 +235,6 @@ function M.focus(c)
   local win = M.win_of(c.buf) or M.show(c)
   vim.api.nvim_set_current_win(win)
   last_buf = c.buf
-  vim.cmd("startinsert")
 end
 
 ---@param buf integer
