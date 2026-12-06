@@ -115,6 +115,20 @@ local function ensure_autocmds()
       end
     end,
   })
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = augroup,
+    callback = function()
+      for _, c in pairs(consoles) do
+        local pw = c.prompt_win
+        if pw and not M.prompt_win(c) then
+          if vim.api.nvim_win_is_valid(pw) then
+            vim.wo[pw].winfixbuf = false
+          end
+          c.prompt_win = nil
+        end
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd("CmdlineLeave", {
     group = augroup,
     pattern = ":",
