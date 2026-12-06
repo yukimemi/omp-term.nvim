@@ -175,9 +175,20 @@ end
 ---@param c OmpConsole
 ---@return integer win
 function M.show(c)
+  local owner = consoles[vim.b.omp_console]
+  local owner_win = owner and M.win_of(owner.buf)
+  if owner_win then
+    vim.api.nvim_set_current_win(owner_win)
+  end
   vim.cmd(cfg().opener)
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, c.buf)
+  if owner_win and not M.win_of(owner.buf) then
+    local pw = owner.prompt_win
+    if pw and vim.api.nvim_win_is_valid(pw) then
+      vim.api.nvim_win_close(pw, true)
+    end
+  end
   return win
 end
 
