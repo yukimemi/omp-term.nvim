@@ -96,6 +96,39 @@ local function ensure_autocmds()
       end
     end,
   })
+  vim.api.nvim_create_autocmd("CmdlineLeave", {
+    group = augroup,
+    pattern = ":",
+    callback = function()
+      if vim.v.event.abort then
+        return
+      end
+      local ok, cmd = pcall(vim.api.nvim_parse_cmd, vim.fn.getcmdline(), {})
+      if not ok or cmd.bang then
+        return
+      end
+      local last_window = vim.fn.tabpagenr("$") == 1 and vim.fn.winnr("$") == 1
+      if
+        cmd.cmd ~= "qall"
+        and cmd.cmd ~= "wqall"
+        and not (last_window and (cmd.cmd == "quit" or cmd.cmd == "wq" or cmd.cmd == "xit" or cmd.cmd == "exit"))
+      then
+        return
+      end
+      for _, c in pairs(consoles) do
+        if alive(c) and vim.fn.jobwait({ c.job }, 0)[1] == -1 then
+          vim.cmd("let v:event.abort = v:true")
+          vim.schedule(function()
+            vim.notify(
+              "omp: a session is still running. Exit omp first or use :qa! to force quit.",
+              vim.log.levels.WARN
+            )
+          end)
+          return
+        end
+      end
+    end,
+  })
   -- The prompt split only makes sense next to its console.
   vim.api.nvim_create_autocmd("WinClosed", {
     group = augroup,

@@ -64,6 +64,9 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 While the cursor is in the console in Terminal mode, typing goes straight to omp. Leave it with `<C-\><C-n>`, or set
 `terminal_normal` (see Configuration) to use another key.
 
+Interactive `:qa`, `:wqa`, and the final `:q` warn and cancel if an omp console is still running, including hidden
+consoles. Exit omp first, or use `:qa!` to force Neovim to quit.
+
 ## Prompt buffer
 
 Press `<CR>` in the console's Normal mode (or run `:OmpPrompt`) to write a prompt with all of Vim's editing.
