@@ -81,8 +81,9 @@ most recently modified saved sessions across projects, with the session title (o
 | `q` | Close the sidebar without stopping any console |
 
 Running consoles refresh automatically. Saved history is read locally from omp's session files, with no extension or
-relay required. Sessions associated with a running console via omp's terminal breadcrumb are shown only under Running.
-For an alternate session directory, set `sessions_dir`. Press `r` to pick up changes made by other omp processes.
+relay required. History loads without blocking the editor; reopening the sidebar shows the cached list immediately
+and refreshes it in the background. Sessions associated with a running console via omp's terminal breadcrumb are
+shown only under Running. For an alternate session directory, set `sessions_dir`. Press `r` to refresh on demand.
 
 ## Prompt buffer
 
