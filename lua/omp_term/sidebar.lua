@@ -71,19 +71,20 @@ local function render(view, list)
   local cursor = api.nvim_win_get_cursor(view.win)
   local previous = view.entries and view.entries[cursor[1]]
   view.entries = entries
-  if vim.deep_equal(view.lines, lines) then
-    return
-  end
-  view.lines = lines
-  vim.bo[view.buf].modifiable = true
-  api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
-  vim.bo[view.buf].modifiable = false
-  api.nvim_buf_clear_namespace(view.buf, ns, 0, -1)
-  for _, line in ipairs(headings) do
-    api.nvim_buf_set_extmark(view.buf, ns, line, 0, { line_hl_group = "Title" })
+  local changed = not vim.deep_equal(view.lines, lines)
+  if changed then
+    view.lines = lines
+    vim.bo[view.buf].modifiable = true
+    api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
+    vim.bo[view.buf].modifiable = false
+    api.nvim_buf_clear_namespace(view.buf, ns, 0, -1)
+    for _, line in ipairs(headings) do
+      api.nvim_buf_set_extmark(view.buf, ns, line, 0, { line_hl_group = "Title" })
+    end
   end
   local target = math.min(cursor[1], #lines)
   if previous and (not entries[target] or entries[target].key ~= previous.key) then
+    target = 1
     for i = 1, #lines do
       if entries[i] and entries[i].key == previous.key then
         target = i
@@ -91,7 +92,9 @@ local function render(view, list)
       end
     end
   end
-  api.nvim_win_set_cursor(view.win, { target, 0 })
+  if changed or target ~= cursor[1] then
+    api.nvim_win_set_cursor(view.win, { target, 0 })
+  end
 end
 
 local function refresh(scan)
