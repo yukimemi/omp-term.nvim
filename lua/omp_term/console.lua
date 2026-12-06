@@ -116,6 +116,7 @@ local function ensure_autocmds()
         last_window = normal_windows == 1 and config.relative == "" and not config.external
       end
       local line = vim.fn.getcmdline()
+      local chained = false
       while true do
         local ok, cmd = pcall(vim.api.nvim_parse_cmd, line, {})
         if not ok then
@@ -126,7 +127,10 @@ local function ensure_autocmds()
           and (
             cmd.cmd == "qall"
             or cmd.cmd == "wqall"
-            or (last_window and (cmd.cmd == "quit" or cmd.cmd == "wq" or cmd.cmd == "xit" or cmd.cmd == "exit"))
+            or (
+              (last_window or chained)
+              and (cmd.cmd == "quit" or cmd.cmd == "wq" or cmd.cmd == "xit" or cmd.cmd == "exit")
+            )
           )
         then
           break
@@ -135,6 +139,8 @@ local function ensure_autocmds()
         if line == "" then
           return
         end
+        -- Earlier commands may change the window layout before the next quit executes.
+        chained = true
       end
       for _, c in pairs(consoles) do
         if alive(c) and vim.fn.jobwait({ c.job }, 0)[1] == -1 then
