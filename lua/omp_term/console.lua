@@ -193,7 +193,12 @@ function M.show(c)
   vim.cmd(cfg().opener)
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, c.buf)
-  if owner_win and not M.win_of(owner.buf) then
+  if
+    owner_win
+    and vim.api.nvim_win_is_valid(owner_win)
+    and vim.api.nvim_get_current_tabpage() == vim.api.nvim_win_get_tabpage(owner_win)
+    and not M.win_of(owner.buf)
+  then
     local pw = owner.prompt_win
     if pw and vim.api.nvim_win_is_valid(pw) then
       vim.api.nvim_win_close(pw, true)
