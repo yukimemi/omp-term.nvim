@@ -33,6 +33,9 @@ end
 local function forget(info)
   uv.fs_unlink(vim.fs.joinpath(dir(), info.id .. ".json"))
   uv.fs_unlink(info.exit_file)
+  if vim.fn.has("win32") == 0 then
+    uv.fs_unlink(vim.fs.joinpath(dir(), info.id .. ".sock"))
+  end
 end
 
 --- Start a host running `cmd` in `cwd` and wait until it is ready.
@@ -51,9 +54,7 @@ function M.spawn(cmd, cwd, env, terminal_id)
   if win then
     pipe = [[\\.\pipe\omp-term-]] .. id
   else
-    local run = vim.fn.stdpath("run")
-    vim.fn.mkdir(run, "p")
-    pipe = vim.fs.joinpath(run, "omp-term-" .. id .. ".sock")
+    pipe = vim.fs.joinpath(hosts, id .. ".sock")
   end
   local info_file = vim.fs.joinpath(hosts, id .. ".json")
   local exit_file = vim.fs.joinpath(hosts, id .. ".exit")
@@ -106,6 +107,7 @@ function M.spawn(cmd, cwd, env, terminal_id)
     return failure ~= nil or uv.fs_stat(info_file) ~= nil or uv.fs_stat(exit_file) ~= nil
   end, 25)
   if failure then
+    uv.fs_unlink(exit_file)
     return nil, failure
   end
   local info = read_json(info_file)

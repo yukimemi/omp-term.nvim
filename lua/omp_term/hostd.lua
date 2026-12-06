@@ -8,7 +8,7 @@ vim.o.showmode = false
 vim.o.ruler = false
 vim.o.cmdheight = 0
 
-local job = fn.jobstart(spec.cmd, {
+local ok, job = pcall(fn.jobstart, spec.cmd, {
   term = true,
   cwd = spec.cwd,
   on_exit = function(_, code)
@@ -19,7 +19,7 @@ local job = fn.jobstart(spec.cmd, {
     end)
   end,
 })
-if job <= 0 then
+if not ok or job <= 0 then
   fn.writefile({ "1" }, spec.exit_file)
   vim.cmd("cquit")
   return
