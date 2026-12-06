@@ -103,17 +103,38 @@ local function ensure_autocmds()
       if vim.v.event.abort then
         return
       end
-      local ok, cmd = pcall(vim.api.nvim_parse_cmd, vim.fn.getcmdline(), {})
-      if not ok or cmd.bang then
-        return
+      local last_window = false
+      if vim.fn.tabpagenr("$") == 1 then
+        local normal_windows = 0
+        for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+          local config = vim.api.nvim_win_get_config(win)
+          if config.relative == "" and not config.external then
+            normal_windows = normal_windows + 1
+          end
+        end
+        local config = vim.api.nvim_win_get_config(0)
+        last_window = normal_windows == 1 and config.relative == "" and not config.external
       end
-      local last_window = vim.fn.tabpagenr("$") == 1 and vim.fn.winnr("$") == 1
-      if
-        cmd.cmd ~= "qall"
-        and cmd.cmd ~= "wqall"
-        and not (last_window and (cmd.cmd == "quit" or cmd.cmd == "wq" or cmd.cmd == "xit" or cmd.cmd == "exit"))
-      then
-        return
+      local line = vim.fn.getcmdline()
+      while true do
+        local ok, cmd = pcall(vim.api.nvim_parse_cmd, line, {})
+        if not ok then
+          return
+        end
+        if
+          not cmd.bang
+          and (
+            cmd.cmd == "qall"
+            or cmd.cmd == "wqall"
+            or (last_window and (cmd.cmd == "quit" or cmd.cmd == "wq" or cmd.cmd == "xit" or cmd.cmd == "exit"))
+          )
+        then
+          break
+        end
+        line = cmd.nextcmd
+        if line == "" then
+          return
+        end
       end
       for _, c in pairs(consoles) do
         if alive(c) and vim.fn.jobwait({ c.job }, 0)[1] == -1 then
