@@ -1,0 +1,241 @@
+local M = {}
+local api = vim.api
+local console = require("omp_term.console")
+local sessions = require("omp_term.sessions")
+local views = {}
+local history = {}
+local active_paths = {}
+local timer_running = false
+local ns = api.nvim_create_namespace("omp_term_sessions")
+
+local function running()
+  local list, paths = {}, {}
+  for _, c in ipairs(console.list()) do
+    local session = sessions.active(c)
+    if session then
+      paths[sessions.path_key(session.path)] = c
+    end
+    list[#list + 1] = { console = c, session = session }
+  end
+  return list, paths
+end
+
+local function project(cwd)
+  return sessions.label(vim.fs.basename(vim.fs.normalize(cwd)))
+end
+
+local function render(view, list)
+  local lines, entries, headings = {}, {}, {}
+  local function heading(text)
+    lines[#lines + 1] = text
+    headings[#headings + 1] = #lines - 1
+  end
+  local function row(entry, label, detail)
+    lines[#lines + 1] = label
+    entries[#lines] = entry
+    lines[#lines + 1] = "  " .. detail
+    entries[#lines] = entry
+  end
+  heading("OMP SESSIONS")
+  heading("Running")
+  for _, item in ipairs(list) do
+    local c, s = item.console, item.session
+    local shown = false
+    for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
+      if api.nvim_win_get_buf(win) == c.buf then
+        shown = true
+        break
+      end
+    end
+    local name = s and s.name or sessions.label(vim.b[c.buf].term_title)
+    if name == "" or name:sub(1, 7) == "term://" then
+      name = project(c.cwd)
+    end
+    row(
+      { key = c.buf, console = c },
+      "● " .. name,
+      project(s and s.cwd or c.cwd) .. (shown and " · shown" or " · hidden")
+    )
+  end
+  if #list == 0 then
+    lines[#lines + 1] = "  (none)"
+  end
+  lines[#lines + 1] = ""
+  heading("History")
+  for _, s in ipairs(history) do
+    row({ key = s.path, session = s }, "○ " .. s.name, project(s.cwd) .. " · " .. os.date("%m-%d %H:%M", s.modified))
+  end
+  if #history == 0 then
+    lines[#lines + 1] = "  (none)"
+  end
+  local cursor = api.nvim_win_get_cursor(view.win)
+  local previous = view.entries and view.entries[cursor[1]]
+  view.entries = entries
+  local changed = not vim.deep_equal(view.lines, lines)
+  if changed then
+    view.lines = lines
+    vim.bo[view.buf].modifiable = true
+    api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
+    vim.bo[view.buf].modifiable = false
+    api.nvim_buf_clear_namespace(view.buf, ns, 0, -1)
+    for _, line in ipairs(headings) do
+      api.nvim_buf_set_extmark(view.buf, ns, line, 0, { line_hl_group = "Title" })
+    end
+  end
+  local target = math.min(cursor[1], #lines)
+  if previous and (not entries[target] or entries[target].key ~= previous.key) then
+    target = 1
+    for i = 1, #lines do
+      if entries[i] and entries[i].key == previous.key then
+        target = i
+        break
+      end
+    end
+  end
+  if changed or target ~= cursor[1] then
+    api.nvim_win_set_cursor(view.win, { target, 0 })
+  end
+end
+
+local function refresh(scan)
+  for tab, view in pairs(views) do
+    if not api.nvim_win_is_valid(view.win) or api.nvim_win_get_buf(view.win) ~= view.buf then
+      views[tab] = nil
+    end
+  end
+  if not next(views) then
+    return
+  end
+  local list, paths = running()
+  if scan or not vim.deep_equal(active_paths, paths) then
+    history = sessions.list(paths)
+    active_paths = paths
+  end
+  for _, view in pairs(views) do
+    render(view, list)
+  end
+end
+
+local function tick()
+  refresh(false)
+  if next(views) then
+    vim.defer_fn(tick, 2000)
+  else
+    timer_running = false
+    history, active_paths = {}, {}
+  end
+end
+
+local function from_sidebar(view)
+  if api.nvim_win_is_valid(view.origin) and api.nvim_win_get_tabpage(view.origin) == view.tab then
+    api.nvim_set_current_win(view.origin)
+    return
+  end
+  for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
+    if win ~= view.win and api.nvim_win_get_config(win).relative == "" then
+      api.nvim_set_current_win(win)
+      return
+    end
+  end
+end
+
+local function open_row(view)
+  local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+  if not entry then
+    return
+  end
+  if entry.console then
+    local c = entry.console
+    if console.get(c.buf) == c and api.nvim_buf_is_valid(c.buf) then
+      from_sidebar(view)
+      console.focus(c)
+    end
+  else
+    local s = entry.session
+    local _, paths = running()
+    local c = paths[sessions.path_key(s.path)]
+    if c then
+      from_sidebar(view)
+      console.focus(c)
+    elseif vim.uv.fs_stat(s.path) then
+      from_sidebar(view)
+      local stat = vim.uv.fs_stat(s.cwd)
+      require("omp_term").open({ "--resume", s.path }, true, stat and stat.type == "directory" and s.cwd or nil)
+    else
+      vim.notify("omp: session no longer exists", vim.log.levels.WARN)
+      refresh(true)
+      return
+    end
+  end
+  refresh(false)
+end
+
+function M.toggle()
+  local tab = api.nvim_get_current_tabpage()
+  local view = views[tab]
+  if view and api.nvim_win_is_valid(view.win) and api.nvim_win_get_buf(view.win) == view.buf then
+    if #api.nvim_tabpage_list_wins(tab) == 1 then
+      api.nvim_win_call(view.win, function()
+        vim.cmd("enew")
+        vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline<")
+      end)
+    else
+      api.nvim_win_close(view.win, false)
+    end
+    views[tab] = nil
+    return
+  end
+  local origin = api.nvim_get_current_win()
+  local config = require("omp_term").config
+  vim.cmd("stopinsert")
+  vim.cmd("topleft " .. config.sessions_width .. "vsplit")
+  local win = api.nvim_get_current_win()
+  local buf = api.nvim_create_buf(false, true)
+  api.nvim_win_set_buf(win, buf)
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].filetype = "omp-sessions"
+  vim.bo[buf].modifiable = false
+  vim.wo[win].winfixwidth = true
+  vim.wo[win].number = false
+  vim.wo[win].relativenumber = false
+  vim.wo[win].signcolumn = "no"
+  vim.wo[win].wrap = false
+  vim.wo[win].cursorline = true
+  view = { tab = tab, win = win, buf = buf, origin = origin, entries = {} }
+  views[tab] = view
+  local function map(key, callback, desc)
+    vim.keymap.set("n", key, callback, { buffer = buf, desc = "omp: " .. desc })
+  end
+  map("<CR>", function()
+    open_row(view)
+  end, "open session")
+  map("n", function()
+    from_sidebar(view)
+    require("omp_term").open({}, true)
+  end, "new session")
+  map("r", function()
+    refresh(true)
+  end, "refresh sessions")
+  map("q", M.toggle, "close sessions")
+  api.nvim_create_autocmd("BufEnter", {
+    buffer = buf,
+    callback = function()
+      refresh(true)
+    end,
+  })
+  refresh(true)
+  if not timer_running then
+    timer_running = true
+    vim.defer_fn(tick, 2000)
+  end
+end
+
+function M.changed()
+  if next(views) then
+    vim.schedule(function()
+      refresh(true)
+    end)
+  end
+end
+
+return M
