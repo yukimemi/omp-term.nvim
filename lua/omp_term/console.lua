@@ -96,6 +96,66 @@ local function ensure_autocmds()
       end
     end,
   })
+  vim.api.nvim_create_autocmd("CmdlineLeave", {
+    group = augroup,
+    pattern = ":",
+    callback = function()
+      if vim.v.event.abort then
+        return
+      end
+      local last_window = false
+      if vim.fn.tabpagenr("$") == 1 then
+        local normal_windows = 0
+        for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+          local config = vim.api.nvim_win_get_config(win)
+          if config.relative == "" and not config.external then
+            normal_windows = normal_windows + 1
+          end
+        end
+        local config = vim.api.nvim_win_get_config(0)
+        last_window = normal_windows == 1 and config.relative == "" and not config.external
+      end
+      local line = vim.fn.getcmdline()
+      local chained = false
+      while true do
+        local ok, cmd = pcall(vim.api.nvim_parse_cmd, line, {})
+        if not ok then
+          return
+        end
+        if
+          not cmd.bang
+          and (
+            cmd.cmd == "qall"
+            or cmd.cmd == "wqall"
+            or (
+              (last_window or chained)
+              and (cmd.cmd == "quit" or cmd.cmd == "wq" or cmd.cmd == "xit" or cmd.cmd == "exit")
+            )
+          )
+        then
+          break
+        end
+        line = cmd.nextcmd
+        if line == "" then
+          return
+        end
+        -- Earlier commands may change the window layout before the next quit executes.
+        chained = true
+      end
+      for _, c in pairs(consoles) do
+        if alive(c) and vim.fn.jobwait({ c.job }, 0)[1] == -1 then
+          vim.cmd("let v:event.abort = v:true")
+          vim.schedule(function()
+            vim.notify(
+              "omp: a session is still running. Exit omp first or use :qa! to force quit.",
+              vim.log.levels.WARN
+            )
+          end)
+          return
+        end
+      end
+    end,
+  })
   -- The prompt split only makes sense next to its console.
   vim.api.nvim_create_autocmd("WinClosed", {
     group = augroup,
