@@ -1,0 +1,224 @@
+local M = {}
+local uv = vim.uv
+
+local function storage(kind, profile)
+  profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
+  local named = profile and profile ~= "" and profile ~= "default"
+  local config_dir = vim.env.PI_CONFIG_DIR
+  local root = vim.fs.joinpath(uv.os_homedir(), config_dir and config_dir ~= "" and config_dir or ".omp")
+  if named then
+    root = vim.fs.joinpath(root, "profiles", profile)
+  end
+  local agent = not named and vim.env.PI_CODING_AGENT_DIR or nil
+  if agent and agent ~= "" then
+    return vim.fs.joinpath(agent, kind == "data" and "sessions" or "terminal-sessions")
+  end
+  local xdg = vim.env[kind == "data" and "XDG_DATA_HOME" or "XDG_STATE_HOME"]
+  if vim.fn.has("win32") == 0 and xdg and xdg ~= "" then
+    local base = vim.fs.joinpath(xdg, "omp")
+    if named then
+      base = vim.fs.joinpath(base, "profiles", profile)
+    end
+    if uv.fs_stat(base) then
+      return vim.fs.joinpath(base, kind == "data" and "sessions" or "terminal-sessions")
+    end
+  end
+  return vim.fs.joinpath(root, "agent", kind == "data" and "sessions" or "terminal-sessions")
+end
+
+local function prefix(path, length)
+  local fd = uv.fs_open(path, "r", 438)
+  if not fd then
+    return nil
+  end
+  local data = uv.fs_read(fd, length, 0)
+  uv.fs_close(fd)
+  return data
+end
+
+function M.label(text)
+  return vim.trim((text or ""):match("[^\r\n]*"):gsub("%c", " "))
+end
+
+local function title(text)
+  return type(text) == "string" and M.label(text) or ""
+end
+
+--- Read only the beginning of a transcript; omp owns all loading and migration on resume.
+function M.read(path)
+  local data = prefix(path, 32768)
+  if not data then
+    return nil
+  end
+  local header, name, first
+  for line in data:gmatch("([^\n]+)\n") do
+    local ok, entry = pcall(vim.json.decode, line)
+    if ok and type(entry) == "table" then
+      if not header and entry.type == "title" then
+        name = title(entry.title)
+      elseif not header and entry.type == "session" then
+        if type(entry.cwd) ~= "string" or type(entry.id) ~= "string" then
+          return nil
+        end
+        header = entry
+        if name == nil then
+          name = title(entry.title)
+        end
+        if name ~= "" then
+          break
+        end
+      elseif not header then
+        return nil
+      elseif entry.type == "message" and type(entry.message) == "table" and entry.message.role == "user" then
+        local content = entry.message.content
+        if type(content) == "string" then
+          first = title(content)
+        elseif type(content) == "table" then
+          for _, block in ipairs(content) do
+            if type(block) == "table" and block.type == "text" then
+              first = title(block.text)
+              if first ~= "" then
+                break
+              end
+            end
+          end
+        end
+        if first and first ~= "" then
+          break
+        end
+      end
+    elseif not header then
+      return nil
+    end
+  end
+  if not header then
+    return nil
+  end
+  return { path = path, cwd = header.cwd, name = name ~= "" and name or (first and first ~= "" and first or "Untitled") }
+end
+
+function M.path_key(path)
+  local normalized = vim.fs.normalize(path)
+  return vim.fn.has("win32") == 1 and normalized:lower() or normalized
+end
+
+--- Most recently modified transcripts, across project buckets. A custom directory can also be flat.
+function M.list(excluded)
+  local config = require("omp_term").config
+  local root = config.sessions_dir and vim.fn.expand(config.sessions_dir) or storage("data")
+  root = vim.fn.fnamemodify(root, ":p")
+  local candidates = {}
+  local function scan(dir, buckets)
+    local handle = uv.fs_scandir(dir)
+    if not handle then
+      return
+    end
+    while true do
+      local name, kind = uv.fs_scandir_next(handle)
+      if not name then
+        break
+      end
+      local path = vim.fs.joinpath(dir, name)
+      if kind == "directory" and buckets then
+        scan(path, false)
+      elseif kind == "file" and name:sub(-6) == ".jsonl" and not excluded[M.path_key(path)] then
+        local stat = uv.fs_stat(path)
+        if stat then
+          candidates[#candidates + 1] = { path = path, mtime = stat.mtime }
+        end
+      end
+    end
+  end
+  scan(root, true)
+  table.sort(candidates, function(a, b)
+    if a.mtime.sec ~= b.mtime.sec then
+      return a.mtime.sec > b.mtime.sec
+    end
+    if a.mtime.nsec ~= b.mtime.nsec then
+      return a.mtime.nsec > b.mtime.nsec
+    end
+    return a.path < b.path
+  end)
+  local out = {}
+  for _, candidate in ipairs(candidates) do
+    if #out >= config.sessions_limit then
+      break
+    end
+    local session = M.read(candidate.path)
+    if session then
+      session.modified = candidate.mtime.sec
+      out[#out + 1] = session
+    end
+  end
+  return out
+end
+
+--- omp uses the PTY name on Unix and terminal-specific environment variables on Windows.
+--- Give each Neovim ConPTY a distinct identifier, rather than sharing WT_SESSION with every console.
+function M.terminal_env()
+  if vim.fn.has("win32") == 0 then
+    return nil, nil
+  end
+  local id = ("nvim-%d-%s"):format(uv.os_getpid(), tostring(uv.hrtime()))
+  local env = { TERM_SESSION_ID = id }
+  for _, key in ipairs({ "ZELLIJ_PANE_ID", "TMUX_PANE", "CMUX_SURFACE_ID", "KITTY_WINDOW_ID", "WEZTERM_PANE" }) do
+    env[key] = ""
+  end
+  return env, "apple-" .. id
+end
+
+local function breadcrumb(c)
+  local id = c.terminal_id
+  if not id then
+    local pty = vim.api.nvim_get_chan_info(c.job).pty
+    if not pty or pty:sub(1, 5) ~= "/dev/" then
+      return nil
+    end
+    id = pty:sub(6):gsub("/", "-")
+  end
+  local profile
+  for i, arg in ipairs(c.cmd) do
+    if arg == "--" then
+      break
+    elseif arg == "--profile" then
+      profile = c.cmd[i + 1]
+    elseif arg:match("^--profile=") then
+      profile = arg:sub(11)
+    end
+  end
+  return vim.fs.joinpath(storage("state", profile), id)
+end
+
+function M.active(c)
+  local file = breadcrumb(c)
+  local stat = file and uv.fs_stat(file)
+  -- A reused Unix PTY can still have a breadcrumb from its previous process.
+  if
+    not stat
+    or (
+      not c.terminal_id
+      and (
+        stat.mtime.sec < c.started_sec or (stat.mtime.sec == c.started_sec and stat.mtime.nsec < c.started_usec * 1000)
+      )
+    )
+  then
+    return nil
+  end
+  local data = prefix(file, 32768)
+  if not data then
+    return nil
+  end
+  local cwd, path = data:match("^([^\r\n]+)\r?\n([^\r\n]+)")
+  if not path then
+    return nil
+  end
+  return M.read(path) or { path = path, cwd = cwd, name = "Untitled" }
+end
+
+function M.cleanup(c)
+  if c.terminal_id then
+    uv.fs_unlink(breadcrumb(c))
+  end
+end
+
+return M

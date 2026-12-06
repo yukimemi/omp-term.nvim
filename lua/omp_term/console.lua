@@ -5,12 +5,22 @@ local M = {}
 ---@field job integer
 ---@field cwd string
 ---@field cmd string[]
+---@field terminal_id string? omp breadcrumb identifier for a Windows console
+---@field started_sec integer
+---@field started_usec integer
 ---@field prompt_buf integer?
 ---@field prompt_win integer?
 ---@type table<integer, OmpConsole>
 local consoles = {}
 local last_buf
 local augroup
+
+local function changed()
+  local sidebar = package.loaded["omp_term.sidebar"]
+  if sidebar then
+    sidebar.changed()
+  end
+end
 
 local function cfg()
   return require("omp_term").config
@@ -205,6 +215,10 @@ end
 local function on_exit(buf, code)
   local c = consoles[buf]
   consoles[buf] = nil
+  if c then
+    require("omp_term.sessions").cleanup(c)
+  end
+  changed()
   if last_buf == buf then
     last_buf = nil
   end
@@ -232,12 +246,15 @@ function M.open(cmd, cwd)
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(win, buf)
   cwd = cwd or vim.uv.cwd() or "."
+  local terminal_env, terminal_id = require("omp_term.sessions").terminal_env()
+  local started_sec, started_usec = vim.uv.gettimeofday()
   local ok, job = pcall(function()
     local id
     vim.api.nvim_buf_call(buf, function()
       id = vim.fn.jobstart(cmd, {
         term = true,
         cwd = cwd,
+        env = terminal_env,
         on_exit = function(_, code)
           vim.schedule(function()
             on_exit(buf, code)
@@ -253,9 +270,18 @@ function M.open(cmd, cwd)
     vim.notify("omp: failed to start `" .. table.concat(cmd, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
     return nil
   end
-  local c = { buf = buf, job = job, cwd = cwd, cmd = cmd }
+  local c = {
+    buf = buf,
+    job = job,
+    cwd = cwd,
+    cmd = cmd,
+    terminal_id = terminal_id,
+    started_sec = started_sec,
+    started_usec = started_usec,
+  }
   consoles[buf] = c
   last_buf = buf
+  changed()
   if cfg().keymaps then
     vim.keymap.set("n", "<CR>", function()
       require("omp_term").prompt()

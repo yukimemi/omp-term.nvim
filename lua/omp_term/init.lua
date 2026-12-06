@@ -14,6 +14,9 @@ local M = {}
 ---@field ghost_ignore string[] Lua patterns; a composer row matching one is a hint, not text (e.g. the thinking-effort hint)
 ---@field repo_root string|string[]|nil directory (or directories) scanned for git repos by `:OmpRepo`, e.g. "~/src"
 ---@field repo_depth integer how many directory levels below `repo_root` are searched for `.git`
+---@field sessions_width integer width of the session sidebar
+---@field sessions_dir string? override directory scanned for saved omp sessions
+---@field sessions_limit integer maximum number of saved sessions in the sidebar
 M.config = {
   exe = nil,
   opener = "botright vsplit",
@@ -28,6 +31,9 @@ M.config = {
   ghost_ignore = { "to change thinking effort" },
   repo_root = nil,
   repo_depth = 4,
+  sessions_width = 40,
+  sessions_dir = nil,
+  sessions_limit = 100,
 }
 
 ---@param opts OmpTermConfig?
@@ -205,6 +211,10 @@ function M.switch()
       console.focus(c)
     end
   end)
+end
+
+function M.sessions()
+  require("omp_term.sidebar").toggle()
 end
 
 --- Copy the prediction (ghost text) shown in omp's composer into the prompt, without accepting it in omp.
