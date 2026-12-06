@@ -250,10 +250,14 @@ local function on_exit(buf, code)
   if c and c.rpc then
     pcall(vim.fn.chanclose, c.rpc)
   end
+  -- omp's breadcrumb goes with omp. If only the remote-UI client died, the host (and omp) still runs.
+  local ended = c ~= nil and not detached
   if c and c.host and not detached then
-    code = require("omp_term.host").take_exit(c.host) or code
+    local host_code = require("omp_term.host").take_exit(c.host)
+    code = host_code or code
+    ended = host_code ~= nil
   end
-  if c and not detached then
+  if ended then
     require("omp_term.sessions").cleanup(c)
   end
   changed()
