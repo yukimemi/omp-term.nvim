@@ -33,6 +33,10 @@ vim.api.nvim_create_user_command("OmpSwitch", function()
   require("omp_term").switch()
 end, { desc = "Pick an omp console and focus it" })
 
+vim.api.nvim_create_user_command("OmpSessions", function()
+  require("omp_term").sessions()
+end, { desc = "Toggle the omp session sidebar" })
+
 vim.api.nvim_create_user_command("OmpAttach", function()
   require("omp_term").attach()
 end, { desc = "Join a running omp session published by `omp collab`" })

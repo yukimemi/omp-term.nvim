@@ -45,7 +45,7 @@ to change the defaults below.
 Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpRepo", "OmpToggle", "OmpSwitch", "OmpPrompt", "OmpSend", "OmpAttach" } }
+{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpRepo", "OmpToggle", "OmpSwitch", "OmpSessions", "OmpPrompt", "OmpSend", "OmpAttach" } }
 ```
 
 ## Commands
@@ -55,6 +55,7 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | `:Omp [args]` | Open omp in a split, or focus the existing one. `:Omp!` always starts a new one |
 | `:OmpRepo [args]` | Pick a git repo under `repo_root` with `vim.ui.select` and start a new omp there |
 | `:OmpSwitch` | Pick one of several omp consoles and focus it (also reopens a hidden one) |
+| `:OmpSessions` | Toggle a sidebar of running consoles and saved sessions across projects |
 | `:OmpToggle` | Show or hide the console |
 | `:OmpPrompt` | Open the prompt buffer under the console |
 | `:[range]OmpSend [text]` | Add an `@file[:l1-l2]` reference to the prompt. Unsaved buffers are snapshotted to a temp file |
@@ -66,6 +67,22 @@ While the cursor is in the console in Terminal mode, typing goes straight to omp
 
 Interactive `:qa`, `:wqa`, and the final `:q` warn and cancel if an omp console is still running, including hidden
 consoles. Exit omp first, or use `:qa!` to force Neovim to quit.
+
+## Session sidebar
+
+`:OmpSessions` opens a left sidebar. Running consoles are listed first, including hidden ones. History shows the
+most recently modified saved sessions across projects, with the session title (or first prompt) and project name.
+
+| Key | Action |
+| --- | --- |
+| `<CR>` | Focus a running console or resume a saved session in a new console |
+| `n` | Start a new console |
+| `r` | Refresh the list |
+| `q` | Close the sidebar without stopping any console |
+
+Running consoles refresh automatically. Saved history is read locally from omp's session files, with no extension or
+relay required. Sessions associated with a running console via omp's terminal breadcrumb are shown only under Running.
+For an alternate session directory, set `sessions_dir`. Press `r` to pick up changes made by other omp processes.
 
 ## Prompt buffer
 
@@ -122,13 +139,16 @@ require("omp_term").setup({
   submit_delay = 30,          -- ms between the pasted text and Enter
   bracketed_paste = true,
   checktime = true,           -- reload files omp edited when focus returns
-  keymaps = true,             -- buffer-local keymaps above
+  keymaps = true,             -- console and prompt buffer-local keymaps
   interrupt_key = "<Esc>",    -- what the prompt's <C-c> sends; match omp's app.interrupt
   terminal_normal = nil,      -- extra key to leave Terminal mode, e.g. "<Esc><Esc>"
   ghost_rail = "▎",           -- glyph that starts omp's composer rows; locates the ghost text
   ghost_ignore = { "to change thinking effort" }, -- Lua patterns for composer rows that are hints, not text
   repo_root = nil,            -- "~/src" or { "~/src", "~/work" }; scanned by :OmpRepo
   repo_depth = 4,             -- levels below repo_root searched for .git (4 fits ~/src/github.com/owner/repo)
+  sessions_width = 40,        -- sidebar width
+  sessions_dir = nil,         -- default: omp's active profile session directory
+  sessions_limit = 100,       -- most recent saved sessions shown in the sidebar
 })
 ```
 
@@ -142,6 +162,7 @@ omp.prompt()
 omp.send({ 5, 20 }, "review this")
 omp.ghost()                 -- copy the composer's ghost text into the prompt; returns it
 omp.attach()
+omp.sessions()               -- toggle the session sidebar
 ```
 
 ## License
