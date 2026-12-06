@@ -159,13 +159,12 @@ function M.terminal_env()
   if vim.fn.has("win32") == 0 then
     return nil, nil
   end
-  for _, key in ipairs({ "ZELLIJ_PANE_ID", "TMUX_PANE", "CMUX_SURFACE_ID", "KITTY_WINDOW_ID", "WEZTERM_PANE" }) do
-    if vim.env[key] and vim.env[key] ~= "" then
-      return nil, nil
-    end
-  end
   local id = ("nvim-%d-%s"):format(uv.os_getpid(), tostring(uv.hrtime()))
-  return { TERM_SESSION_ID = id }, "apple-" .. id
+  local env = { TERM_SESSION_ID = id }
+  for _, key in ipairs({ "ZELLIJ_PANE_ID", "TMUX_PANE", "CMUX_SURFACE_ID", "KITTY_WINDOW_ID", "WEZTERM_PANE" }) do
+    env[key] = ""
+  end
+  return env, "apple-" .. id
 end
 
 local function breadcrumb(c)
