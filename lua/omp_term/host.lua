@@ -118,7 +118,7 @@ function M.spawn(cmd, cwd, env, terminal_id)
   return info
 end
 
---- RPC channel to a host, or nil when it is gone.
+--- RPC channel to a host, or nil when the connection fails.
 ---@param info OmpHost
 ---@return integer?
 function M.connect(info)
@@ -128,7 +128,7 @@ function M.connect(info)
   end
 end
 
---- Hosts that are still running; leftovers of hosts that died are removed.
+--- Registered hosts; remove leftovers only when the host process is confirmed gone.
 ---@return OmpHost[]
 function M.list()
   local out = {}
@@ -139,12 +139,13 @@ function M.list()
   for name, kind in vim.fs.dir(hosts) do
     if kind == "file" and name:match("%.json$") then
       local info = read_json(vim.fs.joinpath(hosts, name))
-      local ch = info and M.connect(info)
-      if ch then
-        vim.fn.chanclose(ch)
-        out[#out + 1] = info
-      elseif info then
-        forget(info)
+      if info and type(info.pid) == "number" and info.pid > 0 and info.pid % 1 == 0 then
+        local _, _, err = uv.kill(info.pid, 0)
+        if err == "ESRCH" then
+          forget(info)
+        else
+          out[#out + 1] = info
+        end
       end
     end
   end
