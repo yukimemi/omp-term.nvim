@@ -143,8 +143,9 @@ function M.toggle()
   end
   local win = console.win_of(c.buf)
   if win then
-    if c.prompt_win and vim.api.nvim_win_is_valid(c.prompt_win) then
-      vim.api.nvim_win_close(c.prompt_win, true)
+    local pw = console.prompt_win(c)
+    if pw then
+      vim.api.nvim_win_close(pw, true)
     end
     vim.api.nvim_win_close(win, true)
   else

@@ -98,8 +98,8 @@ end
 function M.open(c, opts)
   opts = opts or {}
   local pb = ensure_buf(c)
-  local pw = c.prompt_win
-  if not (pw and vim.api.nvim_win_is_valid(pw) and vim.api.nvim_win_get_buf(pw) == pb) then
+  local pw = console.prompt_win(c)
+  if not pw then
     local cw = console.win_of(c.buf) or console.show(c)
     pw = vim.api.nvim_open_win(pb, true, {
       split = "below",
@@ -108,6 +108,7 @@ function M.open(c, opts)
     })
     console.follow(c)
     vim.wo[pw].winfixheight = true
+    vim.wo[pw].winfixbuf = true
     vim.wo[pw].wrap = true
     vim.wo[pw].linebreak = true
     vim.wo[pw].number = false
