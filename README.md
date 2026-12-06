@@ -60,6 +60,7 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | `:OmpPrompt` | Open the prompt buffer under the console |
 | `:[range]OmpSend [text]` | Add an `@file[:l1-l2]` reference to the prompt. Unsaved buffers are snapshotted to a temp file |
 | `:OmpAttach` | Pick a running omp session (`omp collab list`) and join it (`omp join`) |
+| `:OmpDetach` / `:OmpReattach` | Keep omp running without Neovim, and show it again (see Persistent sessions) |
 | `:OmpGhost` | Copy the prediction (ghost text) shown in omp's composer into the prompt, without accepting it in omp |
 
 While the cursor is in the console in Terminal mode, typing goes straight to omp. Leave it with `<C-\><C-n>`, or set
@@ -118,6 +119,24 @@ which is the normal case when you write in the prompt buffer.
 If omp's layout differs (another `composer.shape`, a hint printed on the composer row), set `ghost_rail` to the glyph
 that opens the row and add Lua patterns for hint rows to `ghost_ignore`.
 
+## Persistent sessions
+
+With `persistent = true`, omp does not run inside your editor. It runs in a hidden, headless Neovim that only owns
+omp's terminal, and the console buffer shows that Neovim through `nvim --remote-ui`. Closing your editor then leaves
+omp working, with the session, the unsent draft and any dialog intact.
+
+| Command | Action |
+| --- | --- |
+| `:OmpDetach` | Close the console and keep omp running in the background |
+| `:OmpReattach` | Pick a detached session and show it in a new console |
+
+Persistent consoles never block `:qa`: leaving Neovim detaches them. omp stops when you exit it (`/exit`), or when its
+process ends. Pure Lua, no external multiplexer; the background Neovim is started with `-u NONE`, so your config
+does not load there.
+
+On Windows the host is started through PowerShell (`pwsh.exe`, else `powershell.exe`) in a hidden console, which can
+take a few seconds. Reattaching is immediate. On Unix the host is started directly (not yet exercised on Linux or macOS).
+
 ## Attaching to a running session
 
 `:OmpAttach` lists the sessions published by `omp collab list`. Publish every session automatically with:
@@ -150,6 +169,7 @@ require("omp_term").setup({
   sessions_width = 40,        -- sidebar width
   sessions_dir = nil,         -- default: omp's active profile session directory
   sessions_limit = 100,       -- most recent saved sessions shown in the sidebar
+  persistent = false,         -- run omp in a background Neovim so consoles can detach (see Persistent sessions)
 })
 ```
 
@@ -163,6 +183,8 @@ omp.prompt()
 omp.send({ 5, 20 }, "review this")
 omp.ghost()                 -- copy the composer's ghost text into the prompt; returns it
 omp.attach()
+omp.detach()                -- close the console, keep omp running (persistent = true)
+omp.reattach()              -- pick a detached session and show it again
 omp.sessions()               -- toggle the session sidebar
 ```
 

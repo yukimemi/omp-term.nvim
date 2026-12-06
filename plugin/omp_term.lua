@@ -84,6 +84,14 @@ vim.api.nvim_create_user_command("OmpAttach", function()
   require("omp_term").attach()
 end, { desc = "Join a running omp session published by `omp collab`" })
 
+vim.api.nvim_create_user_command("OmpDetach", function()
+  require("omp_term").detach()
+end, { desc = "Close the omp console and keep omp running in the background (persistent = true)" })
+
+vim.api.nvim_create_user_command("OmpReattach", function()
+  require("omp_term").reattach()
+end, { desc = "Show a detached omp session in a console" })
+
 vim.api.nvim_create_user_command("OmpGhost", function()
   require("omp_term").ghost()
 end, { desc = "Copy omp's composer ghost text into the prompt" })

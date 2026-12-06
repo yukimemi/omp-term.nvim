@@ -17,6 +17,7 @@ local M = {}
 ---@field sessions_width integer width of the session sidebar
 ---@field sessions_dir string? override directory scanned for saved omp sessions
 ---@field sessions_limit integer maximum number of saved sessions in the sidebar
+---@field persistent boolean run omp in a headless Neovim that outlives this one, so a console can be detached and reattached
 M.config = {
   exe = nil,
   opener = "botright vsplit",
@@ -34,6 +35,7 @@ M.config = {
   sessions_width = 40,
   sessions_dir = nil,
   sessions_limit = 100,
+  persistent = false,
 }
 
 ---@param opts OmpTermConfig?
@@ -234,6 +236,53 @@ function M.ghost()
   end
   require("omp_term.prompt").append(c, text)
   return text
+end
+
+--- Close the current console but keep omp running in its host. Needs `persistent = true`.
+function M.detach()
+  local console = require("omp_term.console")
+  local c = console.current()
+  if not c then
+    return vim.notify("omp: no console; run :Omp first", vim.log.levels.WARN)
+  end
+  if not c.host then
+    return vim.notify("omp: this console is not persistent; set `persistent = true` to detach", vim.log.levels.WARN)
+  end
+  console.detach(c)
+end
+
+--- Pick a detached omp session and show it in a console.
+function M.reattach()
+  local console = require("omp_term.console")
+  local shown = {}
+  for _, c in ipairs(console.list()) do
+    if c.host then
+      shown[c.host.id] = true
+    end
+  end
+  local hosts = vim.tbl_filter(function(h)
+    return not shown[h.id]
+  end, require("omp_term.host").list())
+  if #hosts == 0 then
+    return vim.notify("omp: no detached session", vim.log.levels.WARN)
+  end
+  if #hosts == 1 then
+    return console.reattach(hosts[1])
+  end
+  vim.ui.select(hosts, {
+    prompt = "Reattach omp session",
+    format_item = function(h)
+      local sessions = require("omp_term.sessions")
+      local ok, s = pcall(function()
+        return h.terminal_id and sessions.active({ cmd = h.cmd, terminal_id = h.terminal_id }) or nil
+      end)
+      return ("%s  %s"):format(ok and s and s.name or table.concat(h.cmd, " ", 2), h.cwd)
+    end,
+  }, function(h)
+    if h then
+      console.reattach(h)
+    end
+  end)
 end
 
 function M.attach()

@@ -10,6 +10,9 @@ local M = {}
 ---@field started_usec integer
 ---@field prompt_buf integer?
 ---@field prompt_win integer?
+---@field host OmpHost? set when omp runs in a persistent headless host
+---@field rpc integer? RPC channel to `host`
+---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
 local consoles = {}
 local last_buf
@@ -176,7 +179,7 @@ local function ensure_autocmds()
         chained = true
       end
       for _, c in pairs(consoles) do
-        if alive(c) and vim.fn.jobwait({ c.job }, 0)[1] == -1 then
+        if alive(c) and not c.host and vim.fn.jobwait({ c.job }, 0)[1] == -1 then
           vim.cmd("let v:event.abort = v:true")
           vim.schedule(function()
             vim.notify(
@@ -243,7 +246,14 @@ end
 local function on_exit(buf, code)
   local c = consoles[buf]
   consoles[buf] = nil
-  if c then
+  local detached = c ~= nil and c.detached
+  if c and c.rpc then
+    pcall(vim.fn.chanclose, c.rpc)
+  end
+  if c and c.host and not detached then
+    code = require("omp_term.host").take_exit(c.host) or code
+  end
+  if c and not detached then
     require("omp_term.sessions").cleanup(c)
   end
   changed()
@@ -258,32 +268,38 @@ local function on_exit(buf, code)
   if not vim.api.nvim_buf_is_valid(buf) then
     return
   end
-  if code == 0 then
+  if code == 0 or detached then
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
   else
     vim.b[buf].omp_exited = true
   end
 end
 
----@param cmd string[]
----@param cwd string? working directory for omp; default Neovim's cwd
+---@param argv string[] job showing omp: omp itself, or a `--remote-ui` client of its host
+---@param o { cwd: string, cmd: string[], env: table<string, string>?, terminal_id: string?, host: OmpHost? }
 ---@return OmpConsole?
-function M.open(cmd, cwd)
+local function start(argv, o)
   ensure_autocmds()
+  local rpc
+  if o.host then
+    rpc = require("omp_term.host").connect(o.host)
+    if not rpc then
+      vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
+      return nil
+    end
+  end
   vim.cmd(cfg().opener)
   local win = vim.api.nvim_get_current_win()
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(win, buf)
-  cwd = cwd or vim.uv.cwd() or "."
-  local terminal_env, terminal_id = require("omp_term.sessions").terminal_env()
   local started_sec, started_usec = vim.uv.gettimeofday()
   local ok, job = pcall(function()
     local id
     vim.api.nvim_buf_call(buf, function()
-      id = vim.fn.jobstart(cmd, {
+      id = vim.fn.jobstart(argv, {
         term = true,
-        cwd = cwd,
-        env = terminal_env,
+        cwd = o.cwd,
+        env = o.env,
         on_exit = function(_, code)
           vim.schedule(function()
             on_exit(buf, code)
@@ -294,17 +310,22 @@ function M.open(cmd, cwd)
     return id
   end)
   if not ok or job <= 0 then
+    if rpc then
+      pcall(vim.fn.chanclose, rpc)
+    end
     pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.notify("omp: failed to start `" .. table.concat(cmd, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
+    vim.notify("omp: failed to start `" .. table.concat(argv, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
     return nil
   end
   local c = {
     buf = buf,
     job = job,
-    cwd = cwd,
-    cmd = cmd,
-    terminal_id = terminal_id,
+    cwd = o.cwd,
+    cmd = o.cmd,
+    terminal_id = o.terminal_id,
+    host = o.host,
+    rpc = rpc,
     started_sec = started_sec,
     started_usec = started_usec,
   }
@@ -322,6 +343,45 @@ function M.open(cmd, cwd)
   end
   vim.cmd("startinsert")
   return c
+end
+
+---@param cmd string[]
+---@param cwd string? working directory for omp; default Neovim's cwd
+---@return OmpConsole?
+function M.open(cmd, cwd)
+  cwd = cwd or vim.uv.cwd() or "."
+  local terminal_env, terminal_id = require("omp_term.sessions").terminal_env()
+  if not cfg().persistent then
+    return start(cmd, { cwd = cwd, cmd = cmd, env = terminal_env, terminal_id = terminal_id })
+  end
+  local host, err = require("omp_term.host").spawn(cmd, cwd, terminal_env, terminal_id)
+  if not host then
+    vim.notify("omp: failed to start `" .. table.concat(cmd, " ") .. "`: " .. tostring(err), vim.log.levels.ERROR)
+    return nil
+  end
+  return M.reattach(host)
+end
+
+--- Show a running host in a new console window.
+---@param host OmpHost
+---@return OmpConsole?
+function M.reattach(host)
+  return start(
+    { vim.v.progpath, "--server", host.pipe, "--remote-ui" },
+    { cwd = host.cwd, cmd = host.cmd, terminal_id = host.terminal_id, host = host }
+  )
+end
+
+--- Close the console but leave omp running in its host. Only persistent consoles can detach.
+---@param c OmpConsole
+---@return boolean
+function M.detach(c)
+  if not c.host or not alive(c) then
+    return false
+  end
+  c.detached = true
+  vim.fn.jobstop(c.job)
+  return true
 end
 
 --- Scroll the console window to the end of the output. Splitting or closing the prompt resizes the
@@ -349,7 +409,18 @@ function M.send(c, data)
   if data == "" then
     return true
   end
-  if not alive(c) or vim.fn.chansend(c.job, data) == 0 then
+  if not alive(c) then
+    vim.notify("omp: console is not accepting input", vim.log.levels.ERROR)
+    return false
+  end
+  if c.host then
+    -- Straight to omp's terminal in the host: no detour through the remote UI's key parsing.
+    local ok, sent = pcall(vim.rpcnotify, c.rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
+    if not ok or sent == 0 then
+      vim.notify("omp: console is not accepting input", vim.log.levels.ERROR)
+      return false
+    end
+  elseif vim.fn.chansend(c.job, data) == 0 then
     vim.notify("omp: console is not accepting input", vim.log.levels.ERROR)
     return false
   end
