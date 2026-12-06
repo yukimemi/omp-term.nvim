@@ -11,14 +11,28 @@ local active_paths = {}
 local timer_running = false
 local ns = api.nvim_create_namespace("omp_term_sessions")
 
+--- Running omp sessions: console buffers, plus detached hosts no console shows. A detached omp still
+--- holds its session file, so it must not be offered as history (resuming it would fork the session).
 local function running()
   local list, paths = {}, {}
-  for _, c in ipairs(console.list()) do
-    local session = sessions.active(c)
-    if session then
-      paths[sessions.path_key(session.path)] = c
+  local shown = {}
+  local function add(item)
+    if item.session then
+      paths[sessions.path_key(item.session.path)] = item
     end
-    list[#list + 1] = { console = c, session = session }
+    list[#list + 1] = item
+  end
+  for _, c in ipairs(console.list()) do
+    if c.host then
+      shown[c.host.id] = true
+    end
+    add({ console = c, session = sessions.active(c) })
+  end
+  for _, h in ipairs(require("omp_term.host").list()) do
+    if not shown[h.id] then
+      local ok, session = pcall(sessions.active, { cmd = h.cmd, terminal_id = h.terminal_id })
+      add({ host = h, session = ok and session or nil })
+    end
   end
   return list, paths
 end
@@ -42,22 +56,25 @@ local function render(view, list, paths)
   heading("OMP SESSIONS")
   heading("Running")
   for _, item in ipairs(list) do
-    local c, s = item.console, item.session
+    local c, s, h = item.console, item.session, item.host
     local shown = false
-    for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
-      if api.nvim_win_get_buf(win) == c.buf then
-        shown = true
-        break
+    if c then
+      for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
+        if api.nvim_win_get_buf(win) == c.buf then
+          shown = true
+          break
+        end
       end
     end
-    local name = s and s.name or sessions.label(vim.b[c.buf].term_title)
+    local cwd = c and c.cwd or h.cwd
+    local name = s and s.name or (c and sessions.label(vim.b[c.buf].term_title) or "")
     if name == "" or name:sub(1, 7) == "term://" then
-      name = project(c.cwd)
+      name = project(cwd)
     end
     row(
-      { key = c.buf, console = c },
+      c and { key = c.buf, console = c } or { key = h.id, host = h },
       "● " .. name,
-      project(s and s.cwd or c.cwd) .. (shown and " · shown" or " · hidden")
+      project(s and s.cwd or cwd) .. (c and (shown and " · shown" or " · hidden") or " · detached")
     )
   end
   if #list == 0 then
@@ -173,13 +190,19 @@ local function open_row(view)
       from_sidebar(view)
       console.focus(c)
     end
+  elseif entry.host then
+    from_sidebar(view)
+    console.reattach(entry.host)
   else
     local s = entry.session
     local _, paths = running()
-    local c = paths[sessions.path_key(s.path)]
-    if c then
+    local item = paths[sessions.path_key(s.path)]
+    if item and item.console then
       from_sidebar(view)
-      console.focus(c)
+      console.focus(item.console)
+    elseif item then
+      from_sidebar(view)
+      console.reattach(item.host)
     elseif vim.uv.fs_stat(s.path) then
       from_sidebar(view)
       local stat = vim.uv.fs_stat(s.cwd)
