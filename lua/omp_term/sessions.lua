@@ -1,5 +1,6 @@
 local M = {}
 local uv = vim.uv
+local cached_reads = {}
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -51,44 +52,53 @@ function M.read(path)
     return nil
   end
   local header, name, first
-  for line in data:gmatch("([^\n]+)\n") do
-    local ok, entry = pcall(vim.json.decode, line)
-    if ok and type(entry) == "table" then
-      if not header and entry.type == "title" then
-        name = title(entry.title)
-      elseif not header and entry.type == "session" then
-        if type(entry.cwd) ~= "string" or type(entry.id) ~= "string" then
-          return nil
-        end
-        header = entry
-        if name == nil then
+  local offset = 1
+  while true do
+    local newline = data:find("\n", offset, true)
+    if not newline then
+      break
+    end
+    local line = data:sub(offset, newline - 1)
+    offset = newline + 1
+    if line ~= "" then
+      local ok, entry = pcall(vim.json.decode, line)
+      if ok and type(entry) == "table" then
+        if not header and entry.type == "title" then
           name = title(entry.title)
-        end
-        if name ~= "" then
-          break
-        end
-      elseif not header then
-        return nil
-      elseif entry.type == "message" and type(entry.message) == "table" and entry.message.role == "user" then
-        local content = entry.message.content
-        if type(content) == "string" then
-          first = title(content)
-        elseif type(content) == "table" then
-          for _, block in ipairs(content) do
-            if type(block) == "table" and block.type == "text" then
-              first = title(block.text)
-              if first ~= "" then
-                break
+        elseif not header and entry.type == "session" then
+          if type(entry.cwd) ~= "string" or type(entry.id) ~= "string" then
+            return nil
+          end
+          header = entry
+          if name == nil then
+            name = title(entry.title)
+          end
+          if name ~= "" then
+            break
+          end
+        elseif not header then
+          return nil
+        elseif entry.type == "message" and type(entry.message) == "table" and entry.message.role == "user" then
+          local content = entry.message.content
+          if type(content) == "string" then
+            first = title(content)
+          elseif type(content) == "table" then
+            for _, block in ipairs(content) do
+              if type(block) == "table" and block.type == "text" then
+                first = title(block.text)
+                if first ~= "" then
+                  break
+                end
               end
             end
           end
+          if first and first ~= "" then
+            break
+          end
         end
-        if first and first ~= "" then
-          break
-        end
+      elseif not header then
+        return nil
       end
-    elseif not header then
-      return nil
     end
   end
   if not header then
@@ -102,8 +112,7 @@ function M.path_key(path)
   return vim.fn.has("win32") == 1 and normalized:lower() or normalized
 end
 
---- Most recently modified transcripts, across project buckets. A custom directory can also be flat.
-function M.list(excluded)
+local function collect(excluded, checkpoint)
   local config = require("omp_term").config
   local root = config.sessions_dir and vim.fn.expand(config.sessions_dir) or storage("data")
   root = vim.fn.fnamemodify(root, ":p")
@@ -121,12 +130,13 @@ function M.list(excluded)
       local path = vim.fs.joinpath(dir, name)
       if kind == "directory" and buckets then
         scan(path, false)
-      elseif kind == "file" and name:sub(-6) == ".jsonl" and not excluded[M.path_key(path)] then
+      elseif kind == "file" and name:sub(-6) == ".jsonl" and (not next(excluded) or not excluded[M.path_key(path)]) then
         local stat = uv.fs_stat(path)
         if stat then
-          candidates[#candidates + 1] = { path = path, mtime = stat.mtime }
+          candidates[#candidates + 1] = { path = path, mtime = stat.mtime, size = stat.size }
         end
       end
+      checkpoint()
     end
   end
   scan(root, true)
@@ -139,18 +149,58 @@ function M.list(excluded)
     end
     return a.path < b.path
   end)
-  local out = {}
+  local out, reads = {}, {}
   for _, candidate in ipairs(candidates) do
     if #out >= config.sessions_limit then
       break
     end
-    local session = M.read(candidate.path)
+    local cached = cached_reads[candidate.path]
+    local session
+    if
+      cached
+      and cached.size == candidate.size
+      and cached.mtime.sec == candidate.mtime.sec
+      and cached.mtime.nsec == candidate.mtime.nsec
+    then
+      session = cached.session
+    else
+      session = M.read(candidate.path)
+      if session then
+        session.modified = candidate.mtime.sec
+        session.key = M.path_key(candidate.path)
+      end
+    end
     if session then
-      session.modified = candidate.mtime.sec
+      candidate.session = session
+      reads[candidate.path] = candidate
       out[#out + 1] = session
     end
+    checkpoint()
   end
+  cached_reads = reads
   return out
+end
+
+--- Scan in short slices so large history directories do not block the editor.
+function M.list(excluded, callback)
+  local deadline
+  local work = coroutine.wrap(function()
+    return collect(excluded, function()
+      if uv.hrtime() >= deadline then
+        coroutine.yield()
+      end
+    end)
+  end)
+  local function step()
+    deadline = uv.hrtime() + 8e6
+    local result = work()
+    if result then
+      callback(result)
+    else
+      vim.defer_fn(step, 1)
+    end
+  end
+  vim.schedule(step)
 end
 
 --- omp uses the PTY name on Unix and terminal-specific environment variables on Windows.

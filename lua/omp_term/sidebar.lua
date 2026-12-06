@@ -4,6 +4,9 @@ local console = require("omp_term.console")
 local sessions = require("omp_term.sessions")
 local views = {}
 local history = {}
+local history_ready = false
+local scanning = false
+local pending = false
 local active_paths = {}
 local timer_running = false
 local ns = api.nvim_create_namespace("omp_term_sessions")
@@ -24,7 +27,7 @@ local function project(cwd)
   return sessions.label(vim.fs.basename(vim.fs.normalize(cwd)))
 end
 
-local function render(view, list)
+local function render(view, list, paths)
   local lines, entries, headings = {}, {}, {}
   local function heading(text)
     lines[#lines + 1] = text
@@ -61,12 +64,20 @@ local function render(view, list)
     lines[#lines + 1] = "  (none)"
   end
   lines[#lines + 1] = ""
-  heading("History")
+  heading(scanning and "History (refreshing…)" or "History")
+  local count = 0
   for _, s in ipairs(history) do
-    row({ key = s.path, session = s }, "○ " .. s.name, project(s.cwd) .. " · " .. os.date("%m-%d %H:%M", s.modified))
+    if not paths[s.key] then
+      row(
+        { key = s.path, session = s },
+        "○ " .. s.name,
+        project(s.cwd) .. " · " .. os.date("%m-%d %H:%M", s.modified)
+      )
+      count = count + 1
+    end
   end
-  if #history == 0 then
-    lines[#lines + 1] = "  (none)"
+  if count == 0 then
+    lines[#lines + 1] = scanning and "  (loading…)" or "  (none)"
   end
   local cursor = api.nvim_win_get_cursor(view.win)
   local previous = view.entries and view.entries[cursor[1]]
@@ -107,12 +118,25 @@ local function refresh(scan)
     return
   end
   local list, paths = running()
-  if scan or not vim.deep_equal(active_paths, paths) then
-    history = sessions.list(paths)
-    active_paths = paths
+  local changed = not vim.deep_equal(active_paths, paths)
+  active_paths = paths
+  if scan or changed or (not history_ready and not scanning) then
+    if scanning then
+      pending = pending or scan or changed
+    else
+      scanning = true
+      sessions.list(paths, function(result)
+        history = result
+        history_ready = true
+        scanning = false
+        local rescan = pending
+        pending = false
+        refresh(rescan)
+      end)
+    end
   end
   for _, view in pairs(views) do
-    render(view, list)
+    render(view, list, paths)
   end
 end
 
@@ -122,7 +146,6 @@ local function tick()
     vim.defer_fn(tick, 2000)
   else
     timer_running = false
-    history, active_paths = {}, {}
   end
 end
 
@@ -220,10 +243,10 @@ function M.toggle()
   api.nvim_create_autocmd("BufEnter", {
     buffer = buf,
     callback = function()
-      refresh(true)
+      refresh(false)
     end,
   })
-  refresh(true)
+  refresh(not scanning)
   if not timer_running then
     timer_running = true
     vim.defer_fn(tick, 2000)
