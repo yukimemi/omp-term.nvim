@@ -45,6 +45,11 @@ local function running()
   return list, paths
 end
 
+-- nvim_get_proc costs about 0.1 s per call on Windows, and a live process keeps its parent: published pid -> root
+-- pid -> whether the first descends from the second. Kept only for pids omp still publishes, so a pid reused after
+-- its process ended starts over.
+local ancestry = {}
+
 local function update_status(res)
   by_pid, by_session = {}, {}
   if res.code ~= 0 then
@@ -71,22 +76,34 @@ local function update_status(res)
       end
     end
   end
+  for pid in pairs(ancestry) do
+    if not by_pid[pid] then
+      ancestry[pid] = nil
+    end
+  end
 end
 
 local function descendant(pid, root)
-  local seen = {}
-  while pid > 0 and not seen[pid] do
-    if pid == root then
-      return true
+  local known = ancestry[pid]
+  if known and known[root] ~= nil then
+    return known[root]
+  end
+  local found, seen, cur = false, {}, pid
+  while cur > 0 and not seen[cur] do
+    if cur == root then
+      found = true
+      break
     end
-    seen[pid] = true
-    local ok, proc = pcall(api.nvim_get_proc, pid)
+    seen[cur] = true
+    local ok, proc = pcall(api.nvim_get_proc, cur)
     if not ok or type(proc) ~= "table" or type(proc.ppid) ~= "number" then
       return false
     end
-    pid = proc.ppid
+    cur = proc.ppid
   end
-  return false
+  ancestry[pid] = known or {}
+  ancestry[pid][root] = found
+  return found
 end
 
 local function status(item)
