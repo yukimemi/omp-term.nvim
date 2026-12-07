@@ -418,11 +418,14 @@ local function start(argv, o)
   local rpc
   if o.host then
     rpc = require("omp_term.host").connect(o.host)
-    -- Hosts from earlier versions may still have RGB disabled. Fix them without restarting omp.
-    if not rpc or not pcall(vim.rpcrequest, rpc, "nvim_set_option_value", "termguicolors", true, vim.empty_dict()) then
-      if rpc then
-        pcall(vim.fn.chanclose, rpc)
-      end
+    if not rpc then
+      vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
+      return nil
+    end
+    -- Upgrade older hosts without waiting for a potentially unresponsive host.
+    local ok, sent = pcall(vim.fn.rpcnotify, rpc, "nvim_set_option_value", "termguicolors", true, vim.empty_dict())
+    if not ok or sent == 0 then
+      pcall(vim.fn.chanclose, rpc)
       vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
       return nil
     end
