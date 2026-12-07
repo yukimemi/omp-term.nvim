@@ -76,6 +76,10 @@ consoles. Exit omp first, or use `:qa!` to force Neovim to quit.
 `:OmpSessions` opens a left sidebar. Running consoles are listed first, including hidden ones. History shows the
 most recently modified saved sessions across projects, with the session title (or first prompt) and project name.
 
+Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` for consoles whose status is
+unavailable. The sidebar polls `omp collab list --json` asynchronously while it is open, including for hidden and
+detached consoles. Enable automatic publishing with `omp config set collab.autoStart control` if needed.
+
 | Key | Action |
 | --- | --- |
 | `<CR>` | Focus a running console or resume a saved session in a new console |

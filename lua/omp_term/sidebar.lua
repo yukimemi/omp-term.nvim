@@ -9,6 +9,14 @@ local scanning = false
 local pending = false
 local active_paths = {}
 local timer_running = false
+local status_pending = false
+local by_pid, by_session = {}, {}
+local status_hl = {
+  ["input required"] = "DiagnosticWarn",
+  busy = "DiagnosticInfo",
+  idle = "DiagnosticOk",
+  unknown = "Comment",
+}
 local ns = api.nvim_create_namespace("omp_term_sessions")
 
 --- Running omp sessions: console buffers, plus detached hosts no console shows. A detached omp still
@@ -37,12 +45,59 @@ local function running()
   return list, paths
 end
 
+local function update_status(res)
+  by_pid, by_session = {}, {}
+  if res.code ~= 0 then
+    return
+  end
+  local ok, data = pcall(vim.json.decode, res.stdout)
+  if not ok or type(data) ~= "table" or type(data.hosts) ~= "table" then
+    return
+  end
+  for _, h in ipairs(data.hosts) do
+    if type(h) == "table" then
+      local state = h.inputRequired == true and "input required"
+        or (h.busy == true and "busy" or (h.busy == false and "idle" or "unknown"))
+      if type(h.pid) == "number" then
+        by_pid[h.pid] = state
+      end
+      if type(h.sessionId) == "string" and h.sessionId ~= "" then
+        -- A transcript may be open in more than one process. Do not guess which is which.
+        if by_session[h.sessionId] ~= nil then
+          by_session[h.sessionId] = false
+        else
+          by_session[h.sessionId] = state
+        end
+      end
+    end
+  end
+end
+
+local function status(item)
+  local c = item.console
+  local host = item.host or (c and c.host)
+  local pid
+  if host then
+    pid = host.omp_pid
+  elseif c then
+    local ok, result = pcall(vim.fn.jobpid, c.job)
+    if ok and result > 0 then
+      pid = result
+    end
+  end
+  if pid then
+    return by_pid[pid] or "unknown"
+  end
+  -- Hosts started before omp_pid was recorded can still be matched by transcript ID.
+  return (item.session and by_session[item.session.id]) or "unknown"
+end
+
 local function project(cwd)
   return sessions.label(vim.fs.basename(vim.fs.normalize(cwd)))
 end
 
 local function render(view, list, paths)
-  local lines, entries, headings = {}, {}, {}
+  local lines, entries, headings, states = {}, {}, {}, {}
   local function heading(text)
     lines[#lines + 1] = text
     headings[#headings + 1] = #lines - 1
@@ -71,10 +126,13 @@ local function render(view, list, paths)
     if name == "" or name:sub(1, 7) == "term://" then
       name = project(cwd)
     end
+    local state = status(item)
+    local visibility = c and (shown and "shown" or "hidden") or "detached"
+    states[#lines + 1] = state
     row(
       c and { key = c.buf, console = c } or { key = h.id, host = h },
       "● " .. name,
-      project(s and s.cwd or cwd) .. (c and (shown and " · shown" or " · hidden") or " · detached")
+      state .. " · " .. visibility .. " · " .. project(s and s.cwd or cwd)
     )
   end
   if #list == 0 then
@@ -109,6 +167,9 @@ local function render(view, list, paths)
     for _, line in ipairs(headings) do
       api.nvim_buf_set_extmark(view.buf, ns, line, 0, { line_hl_group = "Title" })
     end
+    for line, state in pairs(states) do
+      api.nvim_buf_set_extmark(view.buf, ns, line, 2, { end_col = 2 + #state, hl_group = status_hl[state] })
+    end
   end
   local target = math.min(cursor[1], #lines)
   if previous and (not entries[target] or entries[target].key ~= previous.key) then
@@ -125,7 +186,7 @@ local function render(view, list, paths)
   end
 end
 
-local function refresh(scan)
+local function refresh(scan, poll)
   for tab, view in pairs(views) do
     if not api.nvim_win_is_valid(view.win) or api.nvim_win_get_buf(view.win) ~= view.buf then
       views[tab] = nil
@@ -135,6 +196,25 @@ local function refresh(scan)
     return
   end
   local list, paths = running()
+  if poll and not status_pending and #list > 0 then
+    status_pending = true
+    local ok = pcall(vim.system, { require("omp_term").exe(), "collab", "list", "--json" }, {
+      text = true,
+      timeout = 5000,
+    }, function(res)
+      vim.schedule(function()
+        status_pending = false
+        update_status(res)
+        refresh(false)
+      end)
+    end)
+    if not ok then
+      status_pending = false
+      by_pid, by_session = {}, {}
+    end
+  elseif #list == 0 then
+    by_pid, by_session = {}, {}
+  end
   local changed = not vim.deep_equal(active_paths, paths)
   active_paths = paths
   if scan or changed or (not history_ready and not scanning) then
@@ -158,7 +238,7 @@ local function refresh(scan)
 end
 
 local function tick()
-  refresh(false)
+  refresh(false, true)
   if next(views) then
     vim.defer_fn(tick, 2000)
   else
@@ -260,7 +340,7 @@ function M.toggle()
     require("omp_term").open({}, true)
   end, "new session")
   map("r", function()
-    refresh(true)
+    refresh(true, true)
   end, "refresh sessions")
   map("q", M.toggle, "close sessions")
   api.nvim_create_autocmd("BufEnter", {
@@ -269,7 +349,7 @@ function M.toggle()
       refresh(false)
     end,
   })
-  refresh(not scanning)
+  refresh(not scanning, true)
   if not timer_running then
     timer_running = true
     vim.defer_fn(tick, 2000)
@@ -279,7 +359,7 @@ end
 function M.changed()
   if next(views) then
     vim.schedule(function()
-      refresh(true)
+      refresh(true, true)
     end)
   end
 end

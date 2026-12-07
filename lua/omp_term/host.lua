@@ -7,6 +7,7 @@ local uv = vim.uv
 ---@field id string
 ---@field pipe string RPC address of the host Neovim
 ---@field pid integer
+---@field omp_pid integer? child omp process, absent in older host registrations
 ---@field cwd string
 ---@field cmd string[]
 ---@field terminal_id string?

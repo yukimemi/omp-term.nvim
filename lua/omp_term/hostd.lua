@@ -52,6 +52,7 @@ fn.writefile({
     id = spec.id,
     pipe = spec.pipe,
     pid = fn.getpid(),
+    omp_pid = fn.jobpid(job),
     cwd = spec.cwd,
     cmd = spec.cmd,
     terminal_id = terminal_id,
