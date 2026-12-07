@@ -1,84 +1,59 @@
 -- Runs inside the headless Neovim spawned by omp_term.host. It owns omp's pseudo terminal and relays the raw output
--- to the attached console, which renders it in a terminal buffer of its own. The host renders all output as
--- well, so terminal query replies never depend on an attached console. It quits when omp does.
+-- to the attached console, which renders it in a terminal buffer of its own (see console.lua). The host renders the
+-- output as well, so omp's terminal queries are answered even while no console is attached. The output is kept for
+-- replay when a console attaches. It quits when omp does. Configuration arrives in $OMP_TERM_HOST.
 local spec = vim.json.decode(vim.env.OMP_TERM_HOST)
 local api, fn = vim.api, vim.fn
 
--- A byte offset in the raw stream is not a terminal state checkpoint. Spool the complete stream to a temporary
--- file, with bounded records carrying the terminal size. This keeps the host and each replay RPC bounded.
-local CHUNK = 256 * 1024
-local journal, journal_error = io.tmpfile()
-local written, replay_offset = 0, nil
-local width, height = spec.width, spec.height
+-- Replaying costs about 0.1 s per MiB in the console, so older output is dropped past this size.
+local LOG_LIMIT = 4 * 1024 * 1024
+-- The start of the output sets terminal modes (keyboard protocol, bracketed paste) that a trimmed replay still needs.
+local HEAD_LIMIT = 16 * 1024
 
-local function record(data)
-  if not journal then
-    return
-  end
-  local pos = 1
-  repeat
-    local part = data:sub(pos, pos + CHUNK - 1)
-    local header = ("%d %d %d\n"):format(width, height, #part)
-    local ok, err = journal:seek("set", written)
-    if ok then
-      ok, err = journal:write(header, part)
-    end
-    if ok then
-      ok, err = journal:flush()
-    end
-    if not ok then
-      journal_error = err
-      journal:close()
-      journal = nil
-      return
-    end
-    written = written + #header + #part
-    pos = pos + #part
-  until pos > #data
-end
-record("")
-if not journal then
-  fn.writefile({ "1" }, spec.exit_file)
-  vim.cmd("cquit")
-  return
-end
--- Only one console can own the PTY dimensions at a time.
-local client, client_buf
+-- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
+-- only replays correctly at the size it was written for.
+---@type { w: integer, h: integer, parts: string[], bytes: integer }[]
+local segs = { { w = spec.width, h = spec.height, parts = {}, bytes = 0 } }
+local total = 0
+---@type { w: integer, h: integer, data: string }?
+local head
+local width, height = spec.width, spec.height
 local job
+
+-- The one attached console: its RPC channel here and its buffer number there. A second editor would fight over the
+-- terminal size, so it is turned away.
+local client, client_buf
 
 local function attached()
   if client and next(api.nvim_get_chan_info(client)) == nil then
-    client, client_buf, replay_offset = nil, nil, nil
+    client, client_buf = nil, nil
   end
   return client ~= nil
 end
 
 local function notify(method, ...)
-  if
-    attached()
-    and not pcall(vim.rpcnotify, client, "nvim_exec_lua", "return require('omp_term.console')." .. method .. "(...)", {
-      client_buf,
-      ...,
-    })
-  then
+  if not attached() then
+    return
+  end
+  local code = "return require('omp_term.console')." .. method .. "(...)"
+  if not pcall(vim.rpcnotify, client, "nvim_exec_lua", code, { client_buf, ... }) then
     client, client_buf = nil, nil
   end
 end
 
--- A float cannot size a terminal beyond the headless editor's grid.
--- Keep the embedded terminal at the PTY size for accurate query responses.
+-- The host's own terminal answers the queries. A float cannot be larger than the (headless) editor grid.
 local function fit(w, h)
   vim.o.columns = math.max(vim.o.columns, w)
   vim.o.lines = math.max(vim.o.lines, h + 2)
 end
-fit(spec.width, spec.height)
+fit(width, height)
 local buf = api.nvim_create_buf(false, true)
 local win = api.nvim_open_win(buf, false, {
   relative = "editor",
   row = 0,
   col = 0,
-  width = spec.width,
-  height = spec.height,
+  width = width,
+  height = height,
   hide = true,
   focusable = false,
   style = "minimal",
@@ -92,31 +67,87 @@ local term = api.nvim_open_term(buf, {
   end,
 })
 
+local function resize(w, h)
+  width, height = w, h
+  local last = segs[#segs]
+  if last.bytes == 0 then
+    last.w, last.h = w, h
+  elseif last.w ~= w or last.h ~= h then
+    segs[#segs + 1] = { w = w, h = h, parts = {}, bytes = 0 }
+  end
+  fit(w, h)
+  api.nvim_win_set_config(win, { width = w, height = h })
+  fn.jobresize(job, w, h)
+end
+
+local function join(seg)
+  if #seg.parts > 1 then
+    seg.parts = { table.concat(seg.parts) }
+  end
+  return seg.parts[1] or ""
+end
+
+--- Drop the oldest output, then make omp repaint: the replay may start mid-screen, so the current screen must be
+--- in the tail as a whole. ConPTY repaints the screen on every resize.
+local function trim()
+  if total <= LOG_LIMIT then
+    return
+  end
+  local first = segs[1]
+  if not head then
+    local data = join(first)
+    local cut = data:find("\n", HEAD_LIMIT, true) or math.min(#data, HEAD_LIMIT)
+    head = { w = first.w, h = first.h, data = data:sub(1, cut) }
+  end
+  -- Trim to half the limit, so this does not run again for every chunk.
+  local excess = total - LOG_LIMIT / 2
+  while excess > 0 and #segs > 1 and segs[1].bytes <= excess do
+    excess = excess - segs[1].bytes
+    total = total - table.remove(segs, 1).bytes
+  end
+  if excess > 0 then
+    local seg = segs[1]
+    local data = join(seg)
+    local cut = data:find("\n", excess, true) or #data
+    data = data:sub(cut + 1)
+    total = total - (seg.bytes - #data)
+    seg.parts, seg.bytes = { data }, #data
+  end
+  if height > 1 then
+    local w, h = width, height
+    resize(w, h - 1)
+    vim.defer_fn(function()
+      if width == w and height == h - 1 then
+        resize(w, h)
+      end
+    end, 100)
+  end
+end
+
 local ok
 ok, job = pcall(fn.jobstart, spec.cmd, {
   pty = true,
-  width = spec.width,
-  height = spec.height,
+  width = width,
+  height = height,
   cwd = spec.cwd,
-  -- What the consoles' terminal emulator supports; `term = true` would set TERM, a bare pty does not.
+  -- What the terminal emulators support; `term = true` would set TERM, a bare pty does not.
   env = { TERM = "xterm-256color", COLORTERM = "truecolor" },
   on_stdout = function(_, data)
     local s = table.concat(data, "\n")
     if s == "" then
       return
     end
-    record(s)
-    if not replay_offset then
-      notify("relay", s)
-    end
+    local seg = segs[#segs]
+    seg.parts[#seg.parts + 1] = s
+    seg.bytes = seg.bytes + #s
+    total = total + #s
     api.nvim_chan_send(term, s)
+    notify("relay", s)
+    trim()
   end,
   on_exit = function(_, code)
     fn.writefile({ tostring(code) }, spec.exit_file)
     os.remove(spec.info_file)
-    if journal then
-      journal:close()
-    end
     notify("relay_exit", code)
     vim.schedule(function()
       vim.cmd("qa!")
@@ -137,34 +168,23 @@ if not terminal_id then
   end
 end
 
---- Claim the session and start incremental replay. Live output is withheld until the reader catches up.
-_G.omp_term_attach = function(chan, buf)
+--- Claim the session and hand over the output so far. The reply precedes any `relay` notification on the channel.
+---@param chan integer the console's RPC channel, as seen here
+---@param console_buf integer the console's buffer in its Neovim
+---@return { error: string?, segments: { [1]: integer, [2]: integer, [3]: string }[]? }
+_G.omp_term_attach = function(chan, console_buf)
   if attached() then
-    return { error = "session is already attached" }
+    return { error = "the session is shown in another editor" }
   end
-  if not journal then
-    return { error = "terminal replay unavailable: " .. tostring(journal_error) }
+  client, client_buf = chan, console_buf
+  local out = {}
+  if head then
+    out[1] = { head.w, head.h, head.data }
   end
-  client, client_buf, replay_offset = chan, buf, 0
-  return { replay = true, width = spec.width, height = spec.height }
-end
-
-_G.omp_term_replay = function()
-  if not journal then
-    return { error = "terminal replay unavailable: " .. tostring(journal_error) }
+  for _, seg in ipairs(segs) do
+    out[#out + 1] = { seg.w, seg.h, join(seg) }
   end
-  if replay_offset == written then
-    replay_offset = nil
-    return { done = true }
-  end
-  assert(journal:seek("set", replay_offset))
-  local header = assert(journal:read("*l"))
-  local w, h, n = header:match("^(%d+) (%d+) (%d+)$")
-  n = tonumber(n)
-  local data = n == 0 and "" or assert(journal:read(n))
-  assert(#data == n, "incomplete terminal journal record")
-  replay_offset = replay_offset + #header + 1 + n
-  return { width = tonumber(w), height = tonumber(h), data = data }
+  return { segments = out }
 end
 
 _G.omp_term_send = function(data)
@@ -172,14 +192,9 @@ _G.omp_term_send = function(data)
 end
 
 _G.omp_term_resize = function(w, h)
-  if width == w and height == h then
-    return
+  if width ~= w or height ~= h then
+    resize(w, h)
   end
-  width, height = w, h
-  record("")
-  fit(w, h)
-  api.nvim_win_set_config(win, { width = w, height = h })
-  fn.jobresize(job, w, h)
 end
 
 local tmp = spec.info_file .. ".tmp"
