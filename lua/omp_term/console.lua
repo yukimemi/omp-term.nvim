@@ -480,81 +480,94 @@ function M.reattach(host)
     return nil
   end
   local started_sec, started_usec = vim.uv.gettimeofday()
-  local segments = state.segments
-  -- A float cannot be larger than the editor; a segment written for a larger one replays clipped.
-  local function fit(seg)
-    return { width = math.min(seg[1], vim.o.columns), height = math.min(seg[2], vim.o.lines) }
-  end
-  -- Each segment replays at the size it was written for, in a hidden window that alone sizes the terminal.
-  local float = vim.api.nvim_open_win(
-    buf,
-    false,
-    vim.tbl_extend("force", fit(segments[1]), {
-      relative = "editor",
-      row = 0,
-      col = 0,
-      hide = true,
-      focusable = false,
-      noautocmd = true,
-      style = "minimal",
+  local float, c
+  -- The host is claimed now; closing the channel on any failure releases it.
+  local done, err = pcall(function()
+    local segments = state.segments
+    -- A float cannot be larger than the editor; a segment written for a larger one replays clipped.
+    local function fit(seg)
+      return { width = math.min(seg[1], vim.o.columns), height = math.min(seg[2], vim.o.lines) }
+    end
+    -- Each segment replays at the size it was written for, in a hidden window that alone sizes the terminal.
+    float = vim.api.nvim_open_win(
+      buf,
+      false,
+      vim.tbl_extend("force", fit(segments[1]), {
+        relative = "editor",
+        row = 0,
+        col = 0,
+        hide = true,
+        focusable = false,
+        noautocmd = true,
+        style = "minimal",
+      })
+    )
+    -- The host answers omp's terminal queries, so the replies this terminal makes to output are dropped; only keys
+    -- typed here go to omp. Replies come from inside nvim_chan_send, except after a TermRequest (delayed past its
+    -- autocmd) and for a large replay (deferred). The deferred ones are dropped up to the reply to a status report
+    -- sent after the replay: replies keep their order.
+    local muted, deferred, replayed = false, 0, false
+    vim.api.nvim_create_autocmd("TermRequest", {
+      buffer = buf,
+      callback = function()
+        deferred = deferred + 1
+        vim.schedule(function()
+          deferred = deferred - 1
+        end)
+      end,
     })
-  )
-  -- The host answers omp's terminal queries, so the replies this terminal makes to output are dropped; only keys
-  -- typed here go to omp. Replies come from inside nvim_chan_send, except after a TermRequest (delayed past its
-  -- autocmd) and for a large replay (deferred). The deferred ones are dropped up to the reply to a status report
-  -- sent after the replay: replies keep their order.
-  local muted, deferred, replayed = false, 0, false
-  vim.api.nvim_create_autocmd("TermRequest", {
-    buffer = buf,
-    callback = function()
-      deferred = deferred + 1
-      vim.schedule(function()
-        deferred = deferred - 1
-      end)
-    end,
-  })
-  local term = vim.api.nvim_open_term(buf, {
-    force_crlf = false,
-    on_input = function(_, _, _, data)
-      if not replayed then
-        local _, e = data:find("\27[0n", 1, true)
-        if not e then
-          return
+    local term = vim.api.nvim_open_term(buf, {
+      force_crlf = false,
+      on_input = function(_, _, _, data)
+        if not replayed then
+          local _, e = data:find("\27[0n", 1, true)
+          if not e then
+            return
+          end
+          replayed = true
+          data = data:sub(e + 1)
         end
-        replayed = true
-        data = data:sub(e + 1)
-      end
-      if not muted and deferred == 0 and data ~= "" then
-        pcall(vim.rpcnotify, rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
-      end
-    end,
-  })
-  local function feed(data)
-    muted = true
-    vim.api.nvim_chan_send(term, data)
-    muted = false
+        if not muted and deferred == 0 and data ~= "" then
+          pcall(vim.rpcnotify, rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
+        end
+      end,
+    })
+    local function feed(data)
+      muted = true
+      vim.api.nvim_chan_send(term, data)
+      muted = false
+    end
+    for _, seg in ipairs(segments) do
+      vim.api.nvim_win_set_config(float, fit(seg))
+      feed(seg[3])
+    end
+    -- CAN ends an escape sequence the replay may stop in the middle of, which would swallow the status report.
+    vim.api.nvim_chan_send(term, "\24\27[5n")
+    c = {
+      buf = buf,
+      job = term,
+      cwd = host.cwd,
+      cmd = host.cmd,
+      terminal_id = host.terminal_id,
+      host = host,
+      rpc = rpc,
+      started_sec = started_sec,
+      started_usec = started_usec,
+      feed = feed,
+    }
+    -- Like `term://` names, minus the scheme Neovim would start a new process for on `:edit`.
+    pcall(vim.api.nvim_buf_set_name, buf, ("omp://%s//%s"):format(host.cwd, host.id))
+    open_window(buf)
+  end)
+  if float and vim.api.nvim_win_is_valid(float) then
+    vim.api.nvim_win_close(float, true)
   end
-  for _, seg in ipairs(segments) do
-    vim.api.nvim_win_set_config(float, fit(seg))
-    feed(seg[3])
+  if not done then
+    pcall(vim.fn.chanclose, rpc)
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    vim.notify("omp: cannot show this session: " .. tostring(err), vim.log.levels.ERROR)
+    return nil
   end
-  vim.api.nvim_chan_send(term, "\27[5n")
-  local c = {
-    buf = buf,
-    job = term,
-    cwd = host.cwd,
-    cmd = host.cmd,
-    terminal_id = host.terminal_id,
-    host = host,
-    rpc = rpc,
-    started_sec = started_sec,
-    started_usec = started_usec,
-    feed = feed,
-  }
-  -- Like `term://` names, minus the scheme Neovim would start a new process for on `:edit`.
-  pcall(vim.api.nvim_buf_set_name, buf, ("omp://%s//%s"):format(host.cwd, host.id))
-  open_window(buf)
-  vim.api.nvim_win_close(float, true)
   register(c)
   sync_size(c)
   watch()

@@ -7,16 +7,19 @@ local api, fn = vim.api, vim.fn
 
 -- Replaying costs about 0.1 s per MiB in the console, so older output is dropped past this size.
 local LOG_LIMIT = 4 * 1024 * 1024
--- The start of the output sets terminal modes (keyboard protocol, bracketed paste) that a trimmed replay still needs.
-local HEAD_LIMIT = 16 * 1024
+-- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).
+local REPAINT_DELAY = 100
 
 -- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
 -- only replays correctly at the size it was written for.
 ---@type { w: integer, h: integer, parts: string[], bytes: integer }[]
 local segs = { { w = spec.width, h = spec.height, parts = {}, bytes = 0 } }
 local total = 0
----@type { w: integer, h: integer, data: string }?
-local head
+-- Terminal modes in force where the kept output starts. The dropped output set them; a replay sets them again.
+local base = { decset = {}, order = {}, kitty = {} }
+local trimmed = false
+-- Bumped by every resize a console asks for, so the repaint nudge does not undo one.
+local requested = 0
 local width, height = spec.width, spec.height
 local job
 
@@ -87,40 +90,74 @@ local function join(seg)
   return seg.parts[1] or ""
 end
 
+--- Track the modes `data` sets: DEC private modes (alternate screen, bracketed paste, mouse, focus events…) and the
+--- kitty keyboard protocol's flag stack.
+local function apply(state, data)
+  for params, final in data:gmatch("\27%[%?([%d;]*)([hl])") do
+    for p in params:gmatch("%d+") do
+      if state.decset[p] == nil then
+        state.order[#state.order + 1] = p
+      end
+      state.decset[p] = final
+    end
+  end
+  for op, args in data:gmatch("\27%[([<>=])([%d;]*)u") do
+    local n = tonumber(args:match("^%d+"))
+    if op == ">" then
+      table.insert(state.kitty, n or 0)
+    elseif op == "<" then
+      for _ = 1, n or 1 do
+        table.remove(state.kitty)
+      end
+    elseif #state.kitty > 0 then
+      state.kitty[#state.kitty] = n or 0
+    end
+  end
+end
+
+local function modes(state)
+  local out = {}
+  for _, p in ipairs(state.order) do
+    out[#out + 1] = "\27[?" .. p .. state.decset[p]
+  end
+  for _, flags in ipairs(state.kitty) do
+    out[#out + 1] = "\27[>" .. flags .. "u"
+  end
+  return table.concat(out)
+end
+
 --- Drop the oldest output, then make omp repaint: the replay may start mid-screen, so the current screen must be
 --- in the tail as a whole. ConPTY repaints the screen on every resize.
 local function trim()
   if total <= LOG_LIMIT then
     return
   end
-  local first = segs[1]
-  if not head then
-    local data = join(first)
-    local cut = data:find("\n", HEAD_LIMIT, true) or math.min(#data, HEAD_LIMIT)
-    head = { w = first.w, h = first.h, data = data:sub(1, cut) }
-  end
+  trimmed = true
   -- Trim to half the limit, so this does not run again for every chunk.
   local excess = total - LOG_LIMIT / 2
   while excess > 0 and #segs > 1 and segs[1].bytes <= excess do
     excess = excess - segs[1].bytes
-    total = total - table.remove(segs, 1).bytes
+    local seg = table.remove(segs, 1)
+    apply(base, join(seg))
+    total = total - seg.bytes
   end
   if excess > 0 then
     local seg = segs[1]
     local data = join(seg)
     local cut = data:find("\n", excess, true) or #data
+    apply(base, data:sub(1, cut))
     data = data:sub(cut + 1)
     total = total - (seg.bytes - #data)
     seg.parts, seg.bytes = { data }, #data
   end
   if height > 1 then
-    local w, h = width, height
+    local w, h, gen = width, height, requested
     resize(w, h - 1)
     vim.defer_fn(function()
-      if width == w and height == h - 1 then
+      if requested == gen then
         resize(w, h)
       end
-    end, 100)
+    end, REPAINT_DELAY)
   end
 end
 
@@ -178,8 +215,8 @@ _G.omp_term_attach = function(chan, console_buf)
   end
   client, client_buf = chan, console_buf
   local out = {}
-  if head then
-    out[1] = { head.w, head.h, head.data }
+  if trimmed then
+    out[1] = { segs[1].w, segs[1].h, modes(base) }
   end
   for _, seg in ipairs(segs) do
     out[#out + 1] = { seg.w, seg.h, join(seg) }
@@ -192,6 +229,7 @@ _G.omp_term_send = function(data)
 end
 
 _G.omp_term_resize = function(w, h)
+  requested = requested + 1
   if width ~= w or height ~= h then
     resize(w, h)
   end

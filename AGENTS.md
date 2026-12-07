@@ -393,3 +393,18 @@ JSON
 Skipping these is silent: the plugin looks fine, but `kata-apply`
 fails every night and no template update ever reaches the repo.
 <!-- kata:agents:nvim:end -->
+
+## This project's conventions
+
+### Persistent consoles (`persistent = true`)
+
+- omp runs in a headless host Neovim (`lua/omp_term/hostd.lua`) on a bare pty. The host relays the raw output over
+  RPC; the console renders it with `nvim_open_term` (`lua/omp_term/console.lua`). Do not go back to
+  `nvim --remote-ui`: that buffer only holds one screen, so scrolling, search and yank break.
+- The replay log is **deliberately bounded** (4 MiB in memory, `LOG_LIMIT` in `hostd.lua`), so reattaching stays well
+  under a second. This was the owner's explicit choice over keeping the complete stream on disk. Terminal modes set
+  in the dropped output are tracked and replayed ahead of the kept output, and the host nudges the pty size after
+  trimming so ConPTY repaints the whole screen into the tail. Losing old scrollback beyond the limit is accepted.
+- The host's own terminal answers omp's terminal queries. The console drops the replies its terminal makes to the
+  relayed output and forwards only typed keys.
+- One console per session: the host turns away a second attach.

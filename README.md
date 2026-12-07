@@ -141,8 +141,8 @@ process ends. Pure Lua, no external multiplexer; the background Neovim is starte
 does not load there.
 
 Reattaching replays the output kept by the host, so the console has its scrollback, colors and all of Vim's motions,
-search and yank, like any terminal buffer. The host keeps the last 4 MiB of output (plus the start of the session),
-which replays in well under a second. A session is shown in one editor at a time. Sessions started by an older
+search and yank, like any terminal buffer. The host keeps the last 4 MiB of output (and the terminal modes set before
+it), which replays in well under a second. A session is shown in one editor at a time. Sessions started by an older
 version cannot be reattached; exit them first.
 
 `:OmpHistory` opens a separate, read-only plain-text snapshot of the console's scrollback (Neovim's `scrollback`
