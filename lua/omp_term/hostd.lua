@@ -7,6 +7,8 @@ vim.o.laststatus = 0
 vim.o.showmode = false
 vim.o.ruler = false
 vim.o.cmdheight = 0
+-- The host has no UI when omp starts. Advertise RGB support before creating its terminal.
+vim.o.termguicolors = true
 
 local ok, job = pcall(fn.jobstart, spec.cmd, {
   term = true,

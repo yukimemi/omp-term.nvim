@@ -36,14 +36,18 @@ local function alive(c)
   return c ~= nil and vim.api.nvim_buf_is_valid(c.buf)
 end
 
----@param buf integer
----@return integer? win in the current tabpage showing `buf`
-function M.win_of(buf)
-  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+local function win_in_tab(buf, tab)
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
     if vim.api.nvim_win_get_buf(w) == buf then
       return w
     end
   end
+end
+
+---@param buf integer
+---@return integer? win in the current tabpage showing `buf`
+function M.win_of(buf)
+  return win_in_tab(buf, 0)
 end
 
 ---@param c OmpConsole
@@ -52,6 +56,13 @@ function M.prompt_win(c)
   local win = c.prompt_win
   if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == c.prompt_buf then
     return win
+  end
+end
+
+local function close_orphan_prompt(c)
+  local pw = M.prompt_win(c)
+  if pw and not win_in_tab(c.buf, vim.api.nvim_win_get_tabpage(pw)) then
+    pcall(vim.api.nvim_win_close, pw, true)
   end
 end
 
@@ -324,38 +335,33 @@ local function ensure_autocmds()
     callback = function()
       vim.schedule(function()
         for _, c in pairs(consoles) do
-          local pw = M.prompt_win(c)
-          if pw and not M.win_of(c.buf) then
-            pcall(vim.api.nvim_win_close, pw, true)
-          end
+          close_orphan_prompt(c)
         end
       end)
     end,
   })
 end
 
----@param c OmpConsole
----@return integer win
-function M.show(c)
-  local owner = consoles[vim.b.omp_console]
+local function open_window(buf)
+  local owner = consoles[vim.api.nvim_get_current_buf()] or consoles[vim.b.omp_console]
   local owner_win = owner and M.win_of(owner.buf)
   if owner_win then
     vim.api.nvim_set_current_win(owner_win)
   end
   vim.cmd(cfg().opener)
   local win = vim.api.nvim_get_current_win()
-  vim.api.nvim_win_set_buf(win, c.buf)
-  if
-    owner_win
-    and vim.api.nvim_win_is_valid(owner_win)
-    and vim.api.nvim_get_current_tabpage() == vim.api.nvim_win_get_tabpage(owner_win)
-    and not M.win_of(owner.buf)
-  then
-    local pw = M.prompt_win(owner)
-    if pw then
-      vim.api.nvim_win_close(pw, true)
-    end
+  buf = buf or vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_win_set_buf(win, buf)
+  if owner then
+    close_orphan_prompt(owner)
   end
+  return win, buf
+end
+
+---@param c OmpConsole
+---@return integer win
+function M.show(c)
+  local win = open_window(c.buf)
   return win
 end
 
@@ -416,11 +422,15 @@ local function start(argv, o)
       vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
       return nil
     end
+    -- Upgrade older hosts without waiting for a potentially unresponsive host.
+    local ok, sent = pcall(vim.fn.rpcnotify, rpc, "nvim_set_option_value", "termguicolors", true, vim.empty_dict())
+    if not ok or sent == 0 then
+      pcall(vim.fn.chanclose, rpc)
+      vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
+      return nil
+    end
   end
-  vim.cmd(cfg().opener)
-  local win = vim.api.nvim_get_current_win()
-  local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_win_set_buf(win, buf)
+  local win, buf = open_window()
   local started_sec, started_usec = vim.uv.gettimeofday()
   local ok, job = pcall(function()
     local id
@@ -498,10 +508,14 @@ end
 ---@param host OmpHost
 ---@return OmpConsole?
 function M.reattach(host)
-  return start(
-    { vim.v.progpath, "--server", host.pipe, "--remote-ui" },
-    { cwd = host.cwd, cmd = host.cmd, terminal_id = host.terminal_id, host = host }
-  )
+  return start({ vim.v.progpath, "--server", host.pipe, "--remote-ui" }, {
+    cwd = host.cwd,
+    cmd = host.cmd,
+    terminal_id = host.terminal_id,
+    host = host,
+    -- The client runs inside Neovim's RGB-capable terminal, even if the outer UI is not a TUI.
+    env = { COLORTERM = "truecolor" },
+  })
 end
 
 --- Close the console but leave omp running in its host. Only persistent consoles can detach.
