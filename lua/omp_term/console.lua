@@ -470,7 +470,17 @@ function M.reattach(host)
   local buf = vim.api.nvim_create_buf(true, false)
   local ok, state = pcall(function()
     local chan = vim.rpcrequest(rpc, "nvim_get_api_info")[1]
-    return vim.rpcrequest(rpc, "nvim_exec_lua", "return _G.omp_term_attach(...)", { chan, buf })
+    local function claim()
+      return vim.rpcrequest(rpc, "nvim_exec_lua", "return _G.omp_term_attach(...)", { chan, buf })
+    end
+    local result = claim()
+    if type(result) == "table" and result.repaint then
+      vim.wait(1000, function()
+        result = claim()
+        return type(result) ~= "table" or not result.repaint
+      end, 20)
+    end
+    return result
   end)
   if not ok or type(state) ~= "table" or type(state.segments) ~= "table" or #state.segments == 0 then
     pcall(vim.fn.chanclose, rpc)
@@ -502,11 +512,9 @@ function M.reattach(host)
         style = "minimal",
       })
     )
-    -- The host answers omp's terminal queries, so the replies this terminal makes to output are dropped; only keys
-    -- typed here go to omp. Replies come from inside nvim_chan_send, except after a TermRequest (delayed past its
-    -- autocmd) and for a large replay (deferred). The deferred ones are dropped up to the reply to a status report
-    -- sent after the replay: replies keep their order.
-    local muted, deferred, replayed = false, 0, false
+    -- Query replies are synchronous, except those queued behind a TermRequest autocmd.
+    -- Suppress both without injecting bytes into the terminal parser at the replay boundary.
+    local muted, deferred = false, 0
     vim.api.nvim_create_autocmd("TermRequest", {
       buffer = buf,
       callback = function()
@@ -519,14 +527,6 @@ function M.reattach(host)
     local term = vim.api.nvim_open_term(buf, {
       force_crlf = false,
       on_input = function(_, _, _, data)
-        if not replayed then
-          local _, e = data:find("\27[0n", 1, true)
-          if not e then
-            return
-          end
-          replayed = true
-          data = data:sub(e + 1)
-        end
         if not muted and deferred == 0 and data ~= "" then
           pcall(vim.rpcnotify, rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
         end
@@ -541,8 +541,6 @@ function M.reattach(host)
       vim.api.nvim_win_set_config(float, fit(seg))
       feed(seg[3])
     end
-    -- CAN ends an escape sequence the replay may stop in the middle of, which would swallow the status report.
-    vim.api.nvim_chan_send(term, "\24\27[5n")
     c = {
       buf = buf,
       job = term,

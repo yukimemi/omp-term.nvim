@@ -403,8 +403,9 @@ fails every night and no template update ever reaches the repo.
   `nvim --remote-ui`: that buffer only holds one screen, so scrolling, search and yank break.
 - The replay log is **deliberately bounded** (4 MiB in memory, `LOG_LIMIT` in `hostd.lua`), so reattaching stays well
   under a second. This was the owner's explicit choice over keeping the complete stream on disk. Terminal modes set
-  in the dropped output are tracked and replayed ahead of the kept output, and the host nudges the pty size after
-  trimming so ConPTY repaints the whole screen into the tail. Losing old scrollback beyond the limit is accepted.
+  in the dropped output are tracked and replayed ahead of the kept output. Before the next attach, the host nudges
+  the pty size while no console is attached so ConPTY repaints the screen into the tail. Losing old scrollback
+  beyond the limit is accepted.
 - The host's own terminal answers omp's terminal queries. The console drops the replies its terminal makes to the
   relayed output and forwards only typed keys.
 - One console per session: the host turns away a second attach.

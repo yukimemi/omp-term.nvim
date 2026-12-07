@@ -18,8 +18,7 @@ local total = 0
 -- Terminal modes in force where the kept output starts. The dropped output set them; a replay sets them again.
 local base = { decset = {}, order = {}, kitty = {} }
 local trimmed = false
--- Bumped by every resize a console asks for, so the repaint nudge does not undo one.
-local requested = 0
+local repaint_needed, repainting = false, false
 local width, height = spec.width, spec.height
 local job
 
@@ -126,8 +125,7 @@ local function modes(state)
   return table.concat(out)
 end
 
---- Drop the oldest output, then make omp repaint: the replay may start mid-screen, so the current screen must be
---- in the tail as a whole. ConPTY repaints the screen on every resize.
+--- Drop the oldest output. A detached repaint is needed before replaying a log that starts mid-screen.
 local function trim()
   if total <= LOG_LIMIT then
     return
@@ -150,13 +148,18 @@ local function trim()
     total = total - (seg.bytes - #data)
     seg.parts, seg.bytes = { data }, #data
   end
+  repaint_needed = true
+end
+
+local function repaint()
+  repaint_needed = false
   if height > 1 then
-    local w, h, gen = width, height, requested
+    repainting = true
+    local w, h = width, height
     resize(w, h - 1)
     vim.defer_fn(function()
-      if requested == gen then
-        resize(w, h)
-      end
+      resize(w, h)
+      repainting = false
     end, REPAINT_DELAY)
   end
 end
@@ -208,10 +211,17 @@ end
 --- Claim the session and hand over the output so far. The reply precedes any `relay` notification on the channel.
 ---@param chan integer the console's RPC channel, as seen here
 ---@param console_buf integer the console's buffer in its Neovim
----@return { error: string?, segments: { [1]: integer, [2]: integer, [3]: string }[]? }
+---@return { error: string?, repaint: boolean?, segments: { [1]: integer, [2]: integer, [3]: string }[]? }
 _G.omp_term_attach = function(chan, console_buf)
   if attached() then
     return { error = "the session is shown in another editor" }
+  end
+  -- Never change the PTY size behind a console's back, or attach during the temporary size change.
+  if not repainting and repaint_needed then
+    repaint()
+  end
+  if repainting then
+    return { repaint = true, error = "the session is repainting" }
   end
   client, client_buf = chan, console_buf
   local out = {}
@@ -229,7 +239,6 @@ _G.omp_term_send = function(data)
 end
 
 _G.omp_term_resize = function(w, h)
-  requested = requested + 1
   if width ~= w or height ~= h then
     resize(w, h)
   end
