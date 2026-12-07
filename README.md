@@ -128,8 +128,8 @@ that opens the row and add Lua patterns for hint rows to `ghost_ignore`.
 ## Persistent sessions
 
 With `persistent = true`, omp does not run inside your editor. It runs in a hidden, headless Neovim that only owns
-omp's terminal, and the console buffer shows that Neovim through `nvim --remote-ui`. Closing your editor then leaves
-omp working, with the session, the unsent draft and any dialog intact.
+omp's terminal and relays its output to the console, an ordinary terminal buffer in your editor. Closing your editor
+then leaves omp working, with the session, the unsent draft and any dialog intact.
 
 | Command | Action |
 | --- | --- |
@@ -140,14 +140,13 @@ Persistent consoles never block `:qa`: leaving Neovim detaches them. omp stops w
 process ends. Pure Lua, no external multiplexer; the background Neovim is started with `-u NONE`, so your config
 does not load there.
 
-The remote console only displays the host's current screen. Leave Terminal mode to scroll the host's actual
-history using `gg`, `G`, `j`, `k`, arrow keys, `Ctrl-u` / `Ctrl-d`, `Ctrl-b` / `Ctrl-f`, `Ctrl-y` / `Ctrl-e`,
-Page Up / Down or the mouse wheel. Press `i` or open the prompt to resume following live output.
+Reattaching replays the output kept by the host, so the console has its scrollback, colors and all of Vim's motions,
+search and yank, like any terminal buffer. The host keeps the last 4 MiB of output (and the terminal modes set before
+it), which replays in well under a second. A session is shown in one editor at a time. Sessions started by an older
+version cannot be reattached; exit them first.
 
-`:OmpHistory` opens a separate, read-only plain-text buffer containing the terminal history retained by Neovim's
-`scrollback` option, including output accumulated while the console was hidden. It is a snapshot, so search,
-Visual mode and yank work without moving the live console. Use the console's scroll motions above to read output
-with its original terminal colors. Close the snapshot with `q` (when `keymaps` is enabled).
+`:OmpHistory` opens a separate, read-only plain-text snapshot of the console's scrollback (Neovim's `scrollback`
+option), handy to read or search it without moving the live console. Close it with `q` (when `keymaps` is enabled).
 
 On Windows the host is started through PowerShell (`pwsh.exe`, else `powershell.exe`) in a hidden console, which can
 take a few seconds. Reattaching is immediate. On Unix the host is started directly (not yet exercised on Linux or macOS).

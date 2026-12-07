@@ -1,7 +1,5 @@
 local M = {}
 
-local console = require("omp_term.console")
-
 --- How many terminal rows from the bottom are searched for the composer.
 local TAIL = 60
 
@@ -60,8 +58,7 @@ end
 ---@param c OmpConsole
 ---@return string?
 function M.read(c)
-  local lines = console.lines(c)
-  return lines and M.parse(lines)
+  return M.parse(vim.api.nvim_buf_get_lines(c.buf, 0, -1, false))
 end
 
 return M

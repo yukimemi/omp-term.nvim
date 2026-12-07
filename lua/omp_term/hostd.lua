@@ -1,21 +1,194 @@
--- Runs inside the headless Neovim spawned by omp_term.host: owns omp's terminal and serves it to any
--- `nvim --server <pipe> --remote-ui`. It quits when omp does. Configuration arrives in $OMP_TERM_HOST.
+-- Runs inside the headless Neovim spawned by omp_term.host. It owns omp's pseudo terminal and relays the raw output
+-- to the attached console, which renders it in a terminal buffer of its own (see console.lua). The host renders the
+-- output as well, so omp's terminal queries are answered even while no console is attached. The output is kept for
+-- replay when a console attaches. It quits when omp does. Configuration arrives in $OMP_TERM_HOST.
 local spec = vim.json.decode(vim.env.OMP_TERM_HOST)
 local api, fn = vim.api, vim.fn
 
-vim.o.laststatus = 0
-vim.o.showmode = false
-vim.o.ruler = false
-vim.o.cmdheight = 0
--- The host has no UI when omp starts. Advertise RGB support before creating its terminal.
-vim.o.termguicolors = true
+-- Replaying costs about 0.1 s per MiB in the console, so older output is dropped past this size.
+local LOG_LIMIT = 4 * 1024 * 1024
+-- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).
+local REPAINT_DELAY = 100
 
-local ok, job = pcall(fn.jobstart, spec.cmd, {
-  term = true,
+-- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
+-- only replays correctly at the size it was written for.
+---@type { w: integer, h: integer, parts: string[], bytes: integer }[]
+local segs = { { w = spec.width, h = spec.height, parts = {}, bytes = 0 } }
+local total = 0
+-- Terminal modes in force where the kept output starts. The dropped output set them; a replay sets them again.
+local base = { decset = {}, order = {}, kitty = {} }
+local trimmed = false
+local repaint_needed, repainting = false, false
+local width, height = spec.width, spec.height
+local job
+
+-- The one attached console: its RPC channel here and its buffer number there. A second editor would fight over the
+-- terminal size, so it is turned away.
+local client, client_buf
+
+local function attached()
+  if client and next(api.nvim_get_chan_info(client)) == nil then
+    client, client_buf = nil, nil
+  end
+  return client ~= nil
+end
+
+local function notify(method, ...)
+  if not attached() then
+    return
+  end
+  local code = "return require('omp_term.console')." .. method .. "(...)"
+  if not pcall(vim.rpcnotify, client, "nvim_exec_lua", code, { client_buf, ... }) then
+    client, client_buf = nil, nil
+  end
+end
+
+-- The host's own terminal answers the queries. A float cannot be larger than the (headless) editor grid.
+local function fit(w, h)
+  vim.o.columns = math.max(vim.o.columns, w)
+  vim.o.lines = math.max(vim.o.lines, h + 2)
+end
+fit(width, height)
+local buf = api.nvim_create_buf(false, true)
+local win = api.nvim_open_win(buf, false, {
+  relative = "editor",
+  row = 0,
+  col = 0,
+  width = width,
+  height = height,
+  hide = true,
+  focusable = false,
+  style = "minimal",
+})
+local term = api.nvim_open_term(buf, {
+  force_crlf = false,
+  on_input = function(_, _, _, data)
+    if job then
+      fn.chansend(job, data)
+    end
+  end,
+})
+
+local function resize(w, h)
+  width, height = w, h
+  local last = segs[#segs]
+  if last.bytes == 0 then
+    last.w, last.h = w, h
+  elseif last.w ~= w or last.h ~= h then
+    segs[#segs + 1] = { w = w, h = h, parts = {}, bytes = 0 }
+  end
+  fit(w, h)
+  api.nvim_win_set_config(win, { width = w, height = h })
+  fn.jobresize(job, w, h)
+end
+
+local function join(seg)
+  if #seg.parts > 1 then
+    seg.parts = { table.concat(seg.parts) }
+  end
+  return seg.parts[1] or ""
+end
+
+--- Track the modes `data` sets: DEC private modes (alternate screen, bracketed paste, mouse, focus events…) and the
+--- kitty keyboard protocol's flag stack.
+local function apply(state, data)
+  for params, final in data:gmatch("\27%[%?([%d;]*)([hl])") do
+    for p in params:gmatch("%d+") do
+      if state.decset[p] == nil then
+        state.order[#state.order + 1] = p
+      end
+      state.decset[p] = final
+    end
+  end
+  for op, args in data:gmatch("\27%[([<>=])([%d;]*)u") do
+    local n = tonumber(args:match("^%d+"))
+    if op == ">" then
+      table.insert(state.kitty, n or 0)
+    elseif op == "<" then
+      for _ = 1, n or 1 do
+        table.remove(state.kitty)
+      end
+    elseif #state.kitty > 0 then
+      state.kitty[#state.kitty] = n or 0
+    end
+  end
+end
+
+local function modes(state)
+  local out = {}
+  for _, p in ipairs(state.order) do
+    out[#out + 1] = "\27[?" .. p .. state.decset[p]
+  end
+  for _, flags in ipairs(state.kitty) do
+    out[#out + 1] = "\27[>" .. flags .. "u"
+  end
+  return table.concat(out)
+end
+
+--- Drop the oldest output. A detached repaint is needed before replaying a log that starts mid-screen.
+local function trim()
+  if total <= LOG_LIMIT then
+    return
+  end
+  trimmed = true
+  -- Trim to half the limit, so this does not run again for every chunk.
+  local excess = total - LOG_LIMIT / 2
+  while excess > 0 and #segs > 1 and segs[1].bytes <= excess do
+    excess = excess - segs[1].bytes
+    local seg = table.remove(segs, 1)
+    apply(base, join(seg))
+    total = total - seg.bytes
+  end
+  if excess > 0 then
+    local seg = segs[1]
+    local data = join(seg)
+    local cut = data:find("\n", excess, true) or #data
+    apply(base, data:sub(1, cut))
+    data = data:sub(cut + 1)
+    total = total - (seg.bytes - #data)
+    seg.parts, seg.bytes = { data }, #data
+  end
+  repaint_needed = true
+end
+
+local function repaint()
+  repaint_needed = false
+  if height > 1 then
+    repainting = true
+    local w, h = width, height
+    resize(w, h - 1)
+    vim.defer_fn(function()
+      resize(w, h)
+      repainting = false
+    end, REPAINT_DELAY)
+  end
+end
+
+local ok
+ok, job = pcall(fn.jobstart, spec.cmd, {
+  pty = true,
+  width = width,
+  height = height,
   cwd = spec.cwd,
+  -- What the terminal emulators support; `term = true` would set TERM, a bare pty does not.
+  env = { TERM = "xterm-256color", COLORTERM = "truecolor" },
+  on_stdout = function(_, data)
+    local s = table.concat(data, "\n")
+    if s == "" then
+      return
+    end
+    local seg = segs[#segs]
+    seg.parts[#seg.parts + 1] = s
+    seg.bytes = seg.bytes + #s
+    total = total + #s
+    api.nvim_chan_send(term, s)
+    notify("relay", s)
+    trim()
+  end,
   on_exit = function(_, code)
     fn.writefile({ tostring(code) }, spec.exit_file)
     os.remove(spec.info_file)
+    notify("relay_exit", code)
     vim.schedule(function()
       vim.cmd("qa!")
     end)
@@ -35,18 +208,41 @@ if not terminal_id then
   end
 end
 
+--- Claim the session and hand over the output so far. The reply precedes any `relay` notification on the channel.
+---@param chan integer the console's RPC channel, as seen here
+---@param console_buf integer the console's buffer in its Neovim
+---@return { error: string?, repaint: boolean?, segments: { [1]: integer, [2]: integer, [3]: string }[]? }
+_G.omp_term_attach = function(chan, console_buf)
+  if attached() then
+    return { error = "the session is shown in another editor" }
+  end
+  -- Never change the PTY size behind a console's back, or attach during the temporary size change.
+  if not repainting and repaint_needed then
+    repaint()
+  end
+  if repainting then
+    return { repaint = true, error = "the session is repainting" }
+  end
+  client, client_buf = chan, console_buf
+  local out = {}
+  if trimmed then
+    out[1] = { segs[1].w, segs[1].h, modes(base) }
+  end
+  for _, seg in ipairs(segs) do
+    out[#out + 1] = { seg.w, seg.h, join(seg) }
+  end
+  return { segments = out }
+end
+
 _G.omp_term_send = function(data)
   return fn.chansend(job, data)
 end
 
--- Every attaching UI lands in Terminal mode, so typed keys reach omp.
-api.nvim_create_autocmd("UIEnter", {
-  callback = function()
-    vim.schedule(function()
-      vim.cmd.startinsert()
-    end)
-  end,
-})
+_G.omp_term_resize = function(w, h)
+  if width ~= w or height ~= h then
+    resize(w, h)
+  end
+end
 
 local tmp = spec.info_file .. ".tmp"
 fn.writefile({

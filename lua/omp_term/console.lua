@@ -2,7 +2,7 @@ local M = {}
 
 ---@class OmpConsole
 ---@field buf integer terminal buffer
----@field job integer
+---@field job integer terminal job, or for a persistent console the channel of its terminal buffer
 ---@field cwd string
 ---@field cmd string[]
 ---@field terminal_id string? omp breadcrumb identifier for a Windows console
@@ -12,12 +12,14 @@ local M = {}
 ---@field prompt_win integer?
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
----@field scrolling integer[]? host cursor screen row, column and height while reviewing scrollback
+---@field feed fun(data: string)? render host output without forwarding terminal replies
+---@field size integer[]? terminal width and height last sent to `host`
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
 local consoles = {}
 local last_buf
 local augroup
+local watcher
 
 local function changed()
   local sidebar = package.loaded["omp_term.sidebar"]
@@ -117,120 +119,29 @@ function M.list()
   return out
 end
 
---- Send Neovim keys to the host, not to the omp process.
-local function host_input(c, keys)
-  local ok, accepted = pcall(vim.rpcrequest, c.rpc, "nvim_input", keys)
-  if not ok or accepted == 0 then
-    vim.notify("omp: host is not accepting input", vim.log.levels.ERROR)
-    return false
+--- Terminal size of a buffer as Neovim computes it: the maximum width and height across its windows.
+---@param buf integer
+---@return integer? width
+---@return integer? height
+local function term_size(buf)
+  local w, h
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    local info = vim.fn.getwininfo(win)[1]
+    w = math.max(w or 0, info.width - info.textoff)
+    h = math.max(h or 0, info.height)
   end
-  return true
+  return w, h
 end
 
-local function resume(c)
-  if c.scrolling and host_input(c, [[<C-\><C-n>Gi]]) then
-    c.scrolling = nil
-  end
-end
-
---- Move the host's real cursor and return its position within the remote UI's screen.
-local function host_motion(c, keys)
-  if not c.scrolling then
-    if not host_input(c, [[<C-\><C-n>]]) then
-      return
-    end
-    -- nvim_input queues keys. Wait for the host's Terminal-mode loop to exit
-    -- before executing a Normal-mode command, or that loop can restore its cursor.
-    local ready = vim.wait(500, function()
-      local ok, mode = pcall(vim.rpcrequest, c.rpc, "nvim_get_mode")
-      return ok and vim.startswith(mode.mode, "n")
-    end, 10)
-    if not ready then
-      vim.notify("omp: cannot enter host Normal mode", vim.log.levels.ERROR)
-      return
-    end
-  end
-  local ok, view = pcall(
-    vim.rpcrequest,
-    c.rpc,
-    "nvim_exec_lua",
-    [[
-      vim.cmd.normal({ args = { vim.keycode(...) }, bang = true })
-      return { vim.fn.winline(), vim.fn.wincol(), vim.api.nvim_win_get_height(0) }
-    ]],
-    { keys }
-  )
-  if not ok then
-    vim.notify("omp: cannot move host cursor", vim.log.levels.ERROR)
-    return
-  end
-  return view
-end
-
-local function sync_cursor(c, win, view)
-  if c.scrolling ~= view or not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= c.buf then
-    return
-  end
-  local last = vim.api.nvim_buf_line_count(c.buf)
-  local top = math.max(1, last - view[3] + 1)
-  local row = math.min(last, top + view[1] - 1)
-  local col = math.max(0, vim.fn.virtcol2col(win, row, view[2]) - 1)
-  vim.api.nvim_win_call(win, function()
-    vim.fn.winrestview({ lnum = row, col = col, topline = top, leftcol = 0 })
-  end)
-end
-
-local function scroll_keymaps(c)
-  local function map(lhs, rhs, multiplier)
-    vim.keymap.set("n", lhs, function()
-      local count = multiplier and tostring(vim.v.count1 * multiplier)
-        or (vim.v.count > 0 and tostring(vim.v.count) or "")
-      local view = host_motion(c, count .. rhs)
-      if view then
-        c.scrolling = view
-        local win = vim.api.nvim_get_current_win()
-        sync_cursor(c, win, view)
-        -- The remote UI and terminal buffer repaint asynchronously.
-        vim.defer_fn(function()
-          sync_cursor(c, win, view)
-        end, 30)
-      end
-    end, { buffer = c.buf, desc = "omp: scroll host " .. lhs })
-  end
-  for _, key in ipairs({
-    "gg",
-    "G",
-    "j",
-    "k",
-    "<Up>",
-    "<Down>",
-    "<C-u>",
-    "<C-d>",
-    "<C-b>",
-    "<C-f>",
-    "<C-y>",
-    "<C-e>",
-    "<PageUp>",
-    "<PageDown>",
-  }) do
-    map(key, key)
-  end
-  map("<ScrollWheelUp>", "<C-y>", 3)
-  map("<ScrollWheelDown>", "<C-e>", 3)
-end
-
---- Read the real terminal buffer, rather than the remote UI's single screen.
+--- omp's pseudo terminal lives in the host; keep it the size of the console's terminal here.
 ---@param c OmpConsole
----@return string[]?
-function M.lines(c)
-  if not c.host then
-    return vim.api.nvim_buf_get_lines(c.buf, 0, -1, false)
+local function sync_size(c)
+  local w, h = term_size(c.buf)
+  if not w or w < 1 or h < 1 or (c.size and c.size[1] == w and c.size[2] == h) then
+    return
   end
-  local ok, lines = pcall(vim.rpcrequest, c.rpc, "nvim_buf_get_lines", 0, 0, -1, false)
-  if ok then
-    return lines
-  end
-  vim.notify("omp: cannot read host scrollback", vim.log.levels.ERROR)
+  c.size = { w, h }
+  pcall(vim.rpcnotify, c.rpc, "nvim_exec_lua", "return _G.omp_term_resize(...)", { w, h })
 end
 
 local function ensure_autocmds()
@@ -246,13 +157,16 @@ local function ensure_autocmds()
       end
     end,
   })
-  vim.api.nvim_create_autocmd("TermEnter", {
+  vim.api.nvim_create_autocmd({ "WinResized", "VimResized", "BufWinEnter", "WinClosed", "TabEnter" }, {
     group = augroup,
-    callback = function(ev)
-      local c = consoles[ev.buf]
-      if c then
-        resume(c)
-      end
+    callback = function()
+      vim.schedule(function()
+        for _, c in pairs(consoles) do
+          if c.host and alive(c) then
+            sync_size(c)
+          end
+        end
+      end)
     end,
   })
   vim.api.nvim_create_autocmd("BufWinEnter", {
@@ -374,20 +288,18 @@ end
 
 ---@param buf integer
 ---@param code integer
-local function on_exit(buf, code)
+---@param ended boolean omp itself is gone, not only this console's view of it
+local function on_exit(buf, code, ended)
   local c = consoles[buf]
+  if not c then
+    return
+  end
   consoles[buf] = nil
-  local detached = c ~= nil and c.detached
-  if c and c.rpc then
+  if c.host then
     pcall(vim.fn.chanclose, c.rpc)
+    pcall(vim.fn.chanclose, c.job)
   end
-  -- omp's breadcrumb goes with omp. If only the remote-UI client died, the host (and omp) still runs.
-  local ended = c ~= nil and not detached
-  if c and c.host and not detached then
-    local host_code = require("omp_term.host").take_exit(c.host)
-    code = host_code or code
-    ended = host_code ~= nil
-  end
+  -- omp's breadcrumb goes with omp. A detached console leaves omp running in its host.
   if ended then
     require("omp_term.sessions").cleanup(c)
   end
@@ -395,7 +307,7 @@ local function on_exit(buf, code)
   if last_buf == buf then
     last_buf = nil
   end
-  local pw = c and M.prompt_win(c)
+  local pw = M.prompt_win(c)
   if pw then
     pcall(vim.api.nvim_win_close, pw, true)
   end
@@ -403,45 +315,51 @@ local function on_exit(buf, code)
   if not vim.api.nvim_buf_is_valid(buf) then
     return
   end
-  if code == 0 or detached then
+  if code == 0 or c.detached then
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
   else
     vim.b[buf].omp_exited = true
   end
 end
 
----@param argv string[] job showing omp: omp itself, or a `--remote-ui` client of its host
----@param o { cwd: string, cmd: string[], env: table<string, string>?, terminal_id: string?, host: OmpHost? }
----@return OmpConsole?
-local function start(argv, o)
-  ensure_autocmds()
-  local rpc
-  if o.host then
-    rpc = require("omp_term.host").connect(o.host)
-    if not rpc then
-      vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
-      return nil
-    end
-    -- Upgrade older hosts without waiting for a potentially unresponsive host.
-    local ok, sent = pcall(vim.fn.rpcnotify, rpc, "nvim_set_option_value", "termguicolors", true, vim.empty_dict())
-    if not ok or sent == 0 then
-      pcall(vim.fn.chanclose, rpc)
-      vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
-      return nil
-    end
+---@param c OmpConsole
+local function set_keymaps(c)
+  if cfg().keymaps then
+    vim.keymap.set("n", "<CR>", function()
+      require("omp_term").prompt()
+    end, { buffer = c.buf, desc = "omp: open prompt" })
   end
+  local leave = cfg().terminal_normal
+  if leave and cfg().keymaps then
+    vim.keymap.set("t", leave, [[<C-\><C-n>]], { buffer = c.buf, desc = "omp: leave Terminal mode" })
+  end
+end
+
+---@param c OmpConsole
+local function register(c)
+  consoles[c.buf] = c
+  last_buf = c.buf
+  changed()
+  set_keymaps(c)
+  vim.cmd("startinsert")
+end
+
+---@param o { cwd: string, cmd: string[], env: table<string, string>?, terminal_id: string? }
+---@return OmpConsole?
+local function start(o)
+  ensure_autocmds()
   local win, buf = open_window()
   local started_sec, started_usec = vim.uv.gettimeofday()
   local ok, job = pcall(function()
     local id
     vim.api.nvim_buf_call(buf, function()
-      id = vim.fn.jobstart(argv, {
+      id = vim.fn.jobstart(o.cmd, {
         term = true,
         cwd = o.cwd,
         env = o.env,
         on_exit = function(_, code)
           vim.schedule(function()
-            on_exit(buf, code)
+            on_exit(buf, code, true)
           end)
         end,
       })
@@ -449,12 +367,9 @@ local function start(argv, o)
     return id
   end)
   if not ok or job <= 0 then
-    if rpc then
-      pcall(vim.fn.chanclose, rpc)
-    end
     pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.notify("omp: failed to start `" .. table.concat(argv, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
+    vim.notify("omp: failed to start `" .. table.concat(o.cmd, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
     return nil
   end
   local c = {
@@ -463,27 +378,10 @@ local function start(argv, o)
     cwd = o.cwd,
     cmd = o.cmd,
     terminal_id = o.terminal_id,
-    host = o.host,
-    rpc = rpc,
     started_sec = started_sec,
     started_usec = started_usec,
   }
-  consoles[buf] = c
-  last_buf = buf
-  changed()
-  if cfg().keymaps then
-    vim.keymap.set("n", "<CR>", function()
-      require("omp_term").prompt()
-    end, { buffer = buf, desc = "omp: open prompt" })
-    if c.host then
-      scroll_keymaps(c)
-    end
-  end
-  local leave = cfg().terminal_normal
-  if leave and cfg().keymaps then
-    vim.keymap.set("t", leave, [[<C-\><C-n>]], { buffer = buf, desc = "omp: leave Terminal mode" })
-  end
-  vim.cmd("startinsert")
+  register(c)
   return c
 end
 
@@ -494,9 +392,11 @@ function M.open(cmd, cwd)
   cwd = cwd or vim.uv.cwd() or "."
   local terminal_env, terminal_id = require("omp_term.sessions").terminal_env()
   if not cfg().persistent then
-    return start(cmd, { cwd = cwd, cmd = cmd, env = terminal_env, terminal_id = terminal_id })
+    return start({ cwd = cwd, cmd = cmd, env = terminal_env, terminal_id = terminal_id })
   end
-  local host, err = require("omp_term.host").spawn(cmd, cwd, terminal_env, terminal_id)
+  -- The console window does not exist yet; the current one is the best guess at its size.
+  local size = { vim.api.nvim_win_get_width(0), vim.api.nvim_win_get_height(0) }
+  local host, err = require("omp_term.host").spawn(cmd, cwd, terminal_env, terminal_id, size)
   if not host then
     vim.notify("omp: failed to start `" .. table.concat(cmd, " ") .. "`: " .. tostring(err), vim.log.levels.ERROR)
     return nil
@@ -504,18 +404,172 @@ function M.open(cmd, cwd)
   return M.reattach(host)
 end
 
---- Show a running host in a new console window.
+--- A host that dies without saying so (killed, crashed) only shows as a closed RPC channel.
+local function watch()
+  if watcher then
+    return
+  end
+  watcher = assert(vim.uv.new_timer())
+  watcher:start(
+    1000,
+    1000,
+    vim.schedule_wrap(function()
+      local any = false
+      for buf, c in pairs(consoles) do
+        if c.host then
+          if not alive(c) then
+            -- The buffer was wiped: nothing shows omp any more, but it keeps running.
+            c.detached = true
+            on_exit(buf, 0, false)
+          elseif next(vim.api.nvim_get_chan_info(c.rpc)) == nil then
+            local code = require("omp_term.host").take_exit(c.host)
+            on_exit(buf, code or 1, code ~= nil)
+          else
+            any = true
+          end
+        end
+      end
+      if not any and watcher then
+        watcher:close()
+        watcher = nil
+      end
+    end)
+  )
+end
+
+--- Output omp wrote in its host, relayed by hostd.lua.
+---@param buf integer
+---@param data string
+function M.relay(buf, data)
+  local c = consoles[buf]
+  if c and alive(c) then
+    c.feed(data)
+  end
+end
+
+--- omp exited in its host.
+---@param buf integer
+---@param code integer
+function M.relay_exit(buf, code)
+  local c = consoles[buf]
+  if c then
+    on_exit(buf, require("omp_term.host").take_exit(c.host) or code, true)
+  end
+end
+
+--- Show a running host in a new console window: replay its output so far, then follow it live.
 ---@param host OmpHost
 ---@return OmpConsole?
 function M.reattach(host)
-  return start({ vim.v.progpath, "--server", host.pipe, "--remote-ui" }, {
-    cwd = host.cwd,
-    cmd = host.cmd,
-    terminal_id = host.terminal_id,
-    host = host,
-    -- The client runs inside Neovim's RGB-capable terminal, even if the outer UI is not a TUI.
-    env = { COLORTERM = "truecolor" },
-  })
+  ensure_autocmds()
+  local rpc = require("omp_term.host").connect(host)
+  if not rpc then
+    vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
+    return nil
+  end
+  local buf = vim.api.nvim_create_buf(true, false)
+  local ok, state = pcall(function()
+    local chan = vim.rpcrequest(rpc, "nvim_get_api_info")[1]
+    local function claim()
+      return vim.rpcrequest(rpc, "nvim_exec_lua", "return _G.omp_term_attach(...)", { chan, buf })
+    end
+    local result = claim()
+    if type(result) == "table" and result.repaint then
+      vim.wait(1000, function()
+        result = claim()
+        return type(result) ~= "table" or not result.repaint
+      end, 20)
+    end
+    return result
+  end)
+  if not ok or type(state) ~= "table" or type(state.segments) ~= "table" or #state.segments == 0 then
+    pcall(vim.fn.chanclose, rpc)
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    local reason = type(state) == "table" and state.error or "started by an older omp-term.nvim?"
+    vim.notify("omp: cannot attach to this session: " .. tostring(reason), vim.log.levels.ERROR)
+    return nil
+  end
+  local started_sec, started_usec = vim.uv.gettimeofday()
+  local float, c
+  -- The host is claimed now; closing the channel on any failure releases it.
+  local done, err = pcall(function()
+    local segments = state.segments
+    -- A float cannot be larger than the editor; a segment written for a larger one replays clipped.
+    local function fit(seg)
+      return { width = math.min(seg[1], vim.o.columns), height = math.min(seg[2], vim.o.lines) }
+    end
+    -- Each segment replays at the size it was written for, in a hidden window that alone sizes the terminal.
+    float = vim.api.nvim_open_win(
+      buf,
+      false,
+      vim.tbl_extend("force", fit(segments[1]), {
+        relative = "editor",
+        row = 0,
+        col = 0,
+        hide = true,
+        focusable = false,
+        noautocmd = true,
+        style = "minimal",
+      })
+    )
+    -- Query replies are synchronous, except those queued behind a TermRequest autocmd.
+    -- Suppress both without injecting bytes into the terminal parser at the replay boundary.
+    local muted, deferred = false, 0
+    vim.api.nvim_create_autocmd("TermRequest", {
+      buffer = buf,
+      callback = function()
+        deferred = deferred + 1
+        vim.schedule(function()
+          deferred = deferred - 1
+        end)
+      end,
+    })
+    local term = vim.api.nvim_open_term(buf, {
+      force_crlf = false,
+      on_input = function(_, _, _, data)
+        if not muted and deferred == 0 and data ~= "" then
+          pcall(vim.rpcnotify, rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
+        end
+      end,
+    })
+    local function feed(data)
+      muted = true
+      vim.api.nvim_chan_send(term, data)
+      muted = false
+    end
+    for _, seg in ipairs(segments) do
+      vim.api.nvim_win_set_config(float, fit(seg))
+      feed(seg[3])
+    end
+    c = {
+      buf = buf,
+      job = term,
+      cwd = host.cwd,
+      cmd = host.cmd,
+      terminal_id = host.terminal_id,
+      host = host,
+      rpc = rpc,
+      started_sec = started_sec,
+      started_usec = started_usec,
+      feed = feed,
+    }
+    -- Like `term://` names, minus the scheme Neovim would start a new process for on `:edit`.
+    pcall(vim.api.nvim_buf_set_name, buf, ("omp://%s//%s"):format(host.cwd, host.id))
+    open_window(buf)
+  end)
+  if float and vim.api.nvim_win_is_valid(float) then
+    vim.api.nvim_win_close(float, true)
+  end
+  if not done then
+    pcall(vim.fn.chanclose, rpc)
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    vim.notify("omp: cannot show this session: " .. tostring(err), vim.log.levels.ERROR)
+    return nil
+  end
+  register(c)
+  sync_size(c)
+  watch()
+  return c
 end
 
 --- Close the console but leave omp running in its host. Only persistent consoles can detach.
@@ -526,7 +580,7 @@ function M.detach(c)
     return false
   end
   c.detached = true
-  vim.fn.jobstop(c.job)
+  on_exit(c.buf, 0, false)
   return true
 end
 
@@ -534,9 +588,8 @@ end
 --- terminal, which otherwise leaves a Normal-mode view at the top of the scrollback.
 ---@param c OmpConsole
 function M.follow(c)
-  resume(c)
   local function go()
-    local win = not c.scrolling and alive(c) and M.win_of(c.buf)
+    local win = alive(c) and M.win_of(c.buf)
     if win then
       vim.api.nvim_win_call(win, function()
         vim.cmd("normal! G")
@@ -561,8 +614,7 @@ function M.send(c, data)
     return false
   end
   if c.host then
-    resume(c)
-    -- Straight to omp's terminal in the host: no detour through the remote UI's key parsing.
+    -- Straight to omp's terminal in the host, like the replies and keys typed in the console.
     local ok, sent = pcall(vim.rpcnotify, c.rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
     if not ok or sent == 0 then
       vim.notify("omp: console is not accepting input", vim.log.levels.ERROR)

@@ -172,10 +172,7 @@ function M.history()
   if not c then
     return vim.notify("omp: no console; run :Omp first", vim.log.levels.WARN)
   end
-  local lines = console.lines(c)
-  if not lines then
-    return
-  end
+  local lines = vim.api.nvim_buf_get_lines(c.buf, 0, -1, false)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_name(buf, "omp-history://" .. c.buf .. "/" .. buf)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
