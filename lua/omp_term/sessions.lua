@@ -104,7 +104,12 @@ function M.read(path)
   if not header then
     return nil
   end
-  return { path = path, cwd = header.cwd, name = name ~= "" and name or (first and first ~= "" and first or "Untitled") }
+  return {
+    id = header.id,
+    path = path,
+    cwd = header.cwd,
+    name = name ~= "" and name or (first and first ~= "" and first or "Untitled"),
+  }
 end
 
 function M.path_key(path)
