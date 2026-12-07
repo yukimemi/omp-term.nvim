@@ -73,20 +73,29 @@ local function update_status(res)
   end
 end
 
+-- nvim_get_proc costs about 0.1 s per call on Windows, and a live process keeps its parent.
+local ancestry = {}
+
 local function descendant(pid, root)
-  local seen = {}
-  while pid > 0 and not seen[pid] do
-    if pid == root then
-      return true
-    end
-    seen[pid] = true
-    local ok, proc = pcall(api.nvim_get_proc, pid)
-    if not ok or type(proc) ~= "table" or type(proc.ppid) ~= "number" then
-      return false
-    end
-    pid = proc.ppid
+  local key = pid .. ":" .. root
+  if ancestry[key] ~= nil then
+    return ancestry[key]
   end
-  return false
+  local found, seen, cur = false, {}, pid
+  while cur > 0 and not seen[cur] do
+    if cur == root then
+      found = true
+      break
+    end
+    seen[cur] = true
+    local ok, proc = pcall(api.nvim_get_proc, cur)
+    if not ok or type(proc) ~= "table" or type(proc.ppid) ~= "number" then
+      break
+    end
+    cur = proc.ppid
+  end
+  ancestry[key] = found
+  return found
 end
 
 local function status(item)

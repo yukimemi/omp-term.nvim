@@ -1,6 +1,10 @@
 local M = {}
 local uv = vim.uv
 local cached_reads = {}
+-- The sidebar asks for the active session every refresh. Opening a transcript omp just appended to can take
+-- hundreds of milliseconds on Windows, so reads are reused while the bytes they looked at cannot have changed.
+local HEADER = 32768
+local active_reads, crumbs = {}, {}
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -47,7 +51,7 @@ end
 
 --- Read only the beginning of a transcript; omp owns all loading and migration on resume.
 function M.read(path)
-  local data = prefix(path, 32768)
+  local data = prefix(path, HEADER)
   if not data then
     return nil
   end
@@ -259,15 +263,27 @@ function M.active(c)
   then
     return nil
   end
-  local data = prefix(file, 32768)
-  if not data then
+  local crumb = crumbs[file]
+  if not (crumb and crumb.size == stat.size and crumb.sec == stat.mtime.sec and crumb.nsec == stat.mtime.nsec) then
+    local data = prefix(file, HEADER)
+    if not data then
+      return nil
+    end
+    local cwd, path = data:match("^([^\r\n]+)\r?\n([^\r\n]+)")
+    crumb = { size = stat.size, sec = stat.mtime.sec, nsec = stat.mtime.nsec, cwd = cwd, path = path }
+    crumbs[file] = crumb
+  end
+  if not crumb.path then
     return nil
   end
-  local cwd, path = data:match("^([^\r\n]+)\r?\n([^\r\n]+)")
-  if not path then
-    return nil
+  -- Transcripts are append-only: once one holds the whole header window, what M.read sees is fixed.
+  local size = (uv.fs_stat(crumb.path) or {}).size or 0
+  local cached = active_reads[crumb.path]
+  if not (cached and (cached.size == size or (cached.size >= HEADER and size >= cached.size))) then
+    cached = { size = size, session = M.read(crumb.path) or false }
+    active_reads[crumb.path] = cached
   end
-  return M.read(path) or { path = path, cwd = cwd, name = "Untitled" }
+  return cached.session or { path = crumb.path, cwd = crumb.cwd, name = "Untitled" }
 end
 
 function M.cleanup(c)
