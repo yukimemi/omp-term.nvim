@@ -85,10 +85,10 @@ local function status(item)
       pid = result
     end
   end
-  if pid then
-    return by_pid[pid] or "unknown"
+  if pid and by_pid[pid] then
+    return by_pid[pid]
   end
-  -- Hosts started before omp_pid was recorded can still be matched by transcript ID.
+  -- A launcher may have a different PID from omp, and older hosts may lack omp_pid.
   return (item.session and by_session[item.session.id]) or "unknown"
 end
 
