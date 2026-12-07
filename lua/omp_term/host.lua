@@ -1,5 +1,5 @@
 --- Persistent consoles: omp runs in a separate headless Neovim (see hostd.lua) that outlives this editor.
---- The console buffer only shows that host through `nvim --remote-ui`, so closing it detaches.
+--- The host relays omp's terminal output to the console, so closing the console only detaches it.
 local M = {}
 local uv = vim.uv
 
@@ -44,9 +44,10 @@ end
 ---@param cwd string
 ---@param env table<string, string>? extra environment for omp
 ---@param terminal_id string? omp breadcrumb identifier (Windows)
+---@param size { [1]: integer, [2]: integer } initial terminal width and height
 ---@return OmpHost? info
 ---@return string? err
-function M.spawn(cmd, cwd, env, terminal_id)
+function M.spawn(cmd, cwd, env, terminal_id, size)
   local hosts = dir()
   vim.fn.mkdir(hosts, "p")
   local id = ("%d-%.0f"):format(uv.os_getpid(), uv.hrtime())
@@ -61,6 +62,7 @@ function M.spawn(cmd, cwd, env, terminal_id)
   local exit_file = vim.fs.joinpath(hosts, id .. ".exit")
   local spec = { cmd = cmd, cwd = cwd, id = id, pipe = pipe, info_file = info_file, exit_file = exit_file }
   spec.terminal_id = terminal_id
+  spec.width, spec.height = size[1], size[2]
   local hostd = vim.fs.joinpath(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)), "hostd.lua")
   local host_env = vim.tbl_extend("force", env or {}, {
     OMP_TERM_HOST = vim.json.encode(spec),
