@@ -422,6 +422,13 @@ local function start(argv, o)
       vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
       return nil
     end
+    -- Upgrade older hosts without waiting for a potentially unresponsive host.
+    local ok, sent = pcall(vim.fn.rpcnotify, rpc, "nvim_set_option_value", "termguicolors", true, vim.empty_dict())
+    if not ok or sent == 0 then
+      pcall(vim.fn.chanclose, rpc)
+      vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
+      return nil
+    end
   end
   local win, buf = open_window()
   local started_sec, started_usec = vim.uv.gettimeofday()
@@ -501,10 +508,14 @@ end
 ---@param host OmpHost
 ---@return OmpConsole?
 function M.reattach(host)
-  return start(
-    { vim.v.progpath, "--server", host.pipe, "--remote-ui" },
-    { cwd = host.cwd, cmd = host.cmd, terminal_id = host.terminal_id, host = host }
-  )
+  return start({ vim.v.progpath, "--server", host.pipe, "--remote-ui" }, {
+    cwd = host.cwd,
+    cmd = host.cmd,
+    terminal_id = host.terminal_id,
+    host = host,
+    -- The client runs inside Neovim's RGB-capable terminal, even if the outer UI is not a TUI.
+    env = { COLORTERM = "truecolor" },
+  })
 end
 
 --- Close the console but leave omp running in its host. Only persistent consoles can detach.
