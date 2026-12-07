@@ -165,7 +165,7 @@ function M.prompt()
   require("omp_term.prompt").open(c)
 end
 
---- Open a read-only snapshot of the complete terminal scrollback.
+--- Open a read-only plain-text snapshot of the complete terminal scrollback.
 function M.history()
   local console = require("omp_term.console")
   local c = console.current()

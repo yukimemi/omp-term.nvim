@@ -69,7 +69,7 @@ end, { desc = "Open the omp prompt" })
 
 vim.api.nvim_create_user_command("OmpHistory", function()
   require("omp_term").history()
-end, { desc = "Open a read-only snapshot of omp's terminal scrollback" })
+end, { desc = "Open a read-only plain-text snapshot of omp's terminal scrollback" })
 
 vim.api.nvim_create_user_command("OmpSend", function(opts)
   local range = opts.range > 0 and { opts.line1, opts.line2 } or nil
