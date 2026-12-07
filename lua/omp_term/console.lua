@@ -12,6 +12,7 @@ local M = {}
 ---@field prompt_win integer?
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
+---@field scrolling boolean? the host is in Normal mode for scrollback navigation
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
 local consoles = {}
@@ -105,6 +106,70 @@ function M.list()
   return out
 end
 
+--- Send Neovim keys to the host, not to the omp process.
+local function host_input(c, keys)
+  local ok, accepted = pcall(vim.rpcrequest, c.rpc, "nvim_input", keys)
+  if not ok or accepted == 0 then
+    vim.notify("omp: host is not accepting input", vim.log.levels.ERROR)
+    return false
+  end
+  return true
+end
+
+local function resume(c)
+  if c.scrolling and host_input(c, [[<C-\><C-n>Gi]]) then
+    c.scrolling = nil
+  end
+end
+
+local function scroll_keymaps(c)
+  local function map(lhs, rhs, multiplier)
+    vim.keymap.set("n", lhs, function()
+      local count = multiplier and tostring(vim.v.count1 * multiplier)
+        or (vim.v.count > 0 and tostring(vim.v.count) or "")
+      -- The outer terminal must display the host's current screen, not its own scrollback.
+      vim.cmd("normal! G")
+      if host_input(c, [[<C-\><C-n>]] .. count .. rhs) then
+        c.scrolling = true
+      end
+    end, { buffer = c.buf, desc = "omp: scroll host " .. lhs })
+  end
+  for _, key in ipairs({
+    "gg",
+    "G",
+    "j",
+    "k",
+    "<Up>",
+    "<Down>",
+    "<C-u>",
+    "<C-d>",
+    "<C-b>",
+    "<C-f>",
+    "<C-y>",
+    "<C-e>",
+    "<PageUp>",
+    "<PageDown>",
+  }) do
+    map(key, key)
+  end
+  map("<ScrollWheelUp>", "<C-y>", 3)
+  map("<ScrollWheelDown>", "<C-e>", 3)
+end
+
+--- Read the real terminal buffer, rather than the remote UI's single screen.
+---@param c OmpConsole
+---@return string[]?
+function M.lines(c)
+  if not c.host then
+    return vim.api.nvim_buf_get_lines(c.buf, 0, -1, false)
+  end
+  local ok, lines = pcall(vim.rpcrequest, c.rpc, "nvim_buf_get_lines", 0, 0, -1, false)
+  if ok then
+    return lines
+  end
+  vim.notify("omp: cannot read host scrollback", vim.log.levels.ERROR)
+end
+
 local function ensure_autocmds()
   if augroup then
     return
@@ -115,6 +180,15 @@ local function ensure_autocmds()
     callback = function()
       if cfg().checktime and next(consoles) and vim.fn.getcmdwintype() == "" then
         vim.cmd("silent! checktime")
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("TermEnter", {
+    group = augroup,
+    callback = function(ev)
+      local c = consoles[ev.buf]
+      if c then
+        resume(c)
       end
     end,
   })
@@ -339,6 +413,9 @@ local function start(argv, o)
     vim.keymap.set("n", "<CR>", function()
       require("omp_term").prompt()
     end, { buffer = buf, desc = "omp: open prompt" })
+    if c.host then
+      scroll_keymaps(c)
+    end
   end
   local leave = cfg().terminal_normal
   if leave and cfg().keymaps then
@@ -391,6 +468,7 @@ end
 --- terminal, which otherwise leaves a Normal-mode view at the top of the scrollback.
 ---@param c OmpConsole
 function M.follow(c)
+  resume(c)
   local function go()
     local win = alive(c) and M.win_of(c.buf)
     if win then
@@ -417,6 +495,7 @@ function M.send(c, data)
     return false
   end
   if c.host then
+    resume(c)
     -- Straight to omp's terminal in the host: no detour through the remote UI's key parsing.
     local ok, sent = pcall(vim.rpcnotify, c.rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
     if not ok or sent == 0 then

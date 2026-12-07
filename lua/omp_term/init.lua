@@ -165,6 +165,30 @@ function M.prompt()
   require("omp_term.prompt").open(c)
 end
 
+--- Open a read-only snapshot of the complete terminal scrollback.
+function M.history()
+  local console = require("omp_term.console")
+  local c = console.current()
+  if not c then
+    return vim.notify("omp: no console; run :Omp first", vim.log.levels.WARN)
+  end
+  local lines = console.lines(c)
+  if not lines then
+    return
+  end
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(buf, "omp-history://" .. c.buf .. "/" .. buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].modifiable = false
+  vim.b[buf].omp_console = c.buf
+  if M.config.keymaps then
+    vim.keymap.set("n", "q", "<Cmd>close<CR>", { buffer = buf, desc = "omp: close history" })
+  end
+  local win = vim.api.nvim_open_win(buf, true, { split = "below", win = 0 })
+  vim.api.nvim_win_set_cursor(win, { #lines, 0 })
+end
+
 --- Reference a file (optionally a line range) in the prompt as `@path:l1-l2`.
 ---@param range { [1]: integer, [2]: integer }? 1-based inclusive lines
 ---@param text string? extra text appended after the reference
