@@ -60,8 +60,8 @@ end
 ---@param c OmpConsole
 ---@return string?
 function M.read(c)
-  local lines = vim.api.nvim_buf_get_lines(c.buf, 0, -1, false)
-  return M.parse(lines)
+  local lines = console.lines(c)
+  return lines and M.parse(lines)
 end
 
 return M
