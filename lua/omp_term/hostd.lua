@@ -1,35 +1,33 @@
 -- Runs inside the headless Neovim spawned by omp_term.host. It owns omp's pseudo terminal and relays the raw output
--- to every attached console, which renders it in a terminal buffer of its own (see console.lua). The output is also
--- kept for replay when a console attaches. It quits when omp does. Configuration arrives in $OMP_TERM_HOST.
+-- to the attached console, which renders it in a terminal buffer of its own. The host renders all output as
+-- well, so terminal query replies never depend on an attached console. It quits when omp does.
 local spec = vim.json.decode(vim.env.OMP_TERM_HOST)
 local api, fn = vim.api, vim.fn
-
--- Replaying costs about 0.1 s per MiB in the console, so older output is dropped past this size.
-local LOG_LIMIT = 4 * 1024 * 1024
--- The start of the output sets terminal modes (keyboard protocol, bracketed paste) that a trimmed replay still needs.
-local HEAD_LIMIT = 16 * 1024
 
 -- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
 -- only replays correctly at the size it was written for.
 ---@type { w: integer, h: integer, parts: string[], bytes: integer }[]
 local segs = { { w = spec.width, h = spec.height, parts = {}, bytes = 0 } }
-local total = 0
----@type { w: integer, h: integer, data: string }?
-local head
--- RPC channel of each attached console -> its buffer number there.
----@type table<integer, integer>
-local clients = {}
--- Output that no console has seen yet. Replies to the queries in it are still owed to omp.
-local seen = false
+-- Only one console can own the PTY dimensions at a time.
+local client, client_buf
+local job
 
-local function notify(chan, method, ...)
+local function attached()
+  if client and next(api.nvim_get_chan_info(client)) == nil then
+    client, client_buf = nil, nil
+  end
+  return client ~= nil
+end
+
+local function notify(method, ...)
   if
-    not pcall(vim.rpcnotify, chan, "nvim_exec_lua", "return require('omp_term.console')." .. method .. "(...)", {
-      clients[chan],
+    attached()
+    and not pcall(vim.rpcnotify, client, "nvim_exec_lua", "return require('omp_term.console')." .. method .. "(...)", {
+      client_buf,
       ...,
     })
   then
-    clients[chan] = nil
+    client, client_buf = nil, nil
   end
 end
 
@@ -40,33 +38,35 @@ local function join(seg)
   return seg.parts[1] or ""
 end
 
-local function trim()
-  if total <= LOG_LIMIT then
-    return
-  end
-  local first = segs[1]
-  if not head then
-    local data = join(first)
-    local cut = data:find("\n", HEAD_LIMIT, true) or math.min(#data, HEAD_LIMIT)
-    head = { w = first.w, h = first.h, data = data:sub(1, cut) }
-  end
-  -- Trim to half the limit, so this does not run again for every chunk.
-  local excess = total - LOG_LIMIT / 2
-  while excess > 0 and #segs > 1 and segs[1].bytes <= excess do
-    excess = excess - segs[1].bytes
-    total = total - table.remove(segs, 1).bytes
-  end
-  if excess > 0 then
-    local seg = segs[1]
-    local data = join(seg)
-    local cut = data:find("\n", excess, true) or #data
-    data = data:sub(cut + 1)
-    total = total - (seg.bytes - #data)
-    seg.parts, seg.bytes = { data }, #data
-  end
+-- Keep the complete stream: neither a byte offset nor a newline is a terminal state checkpoint.
+-- A float cannot size a terminal beyond the headless editor's grid.
+local function fit(w, h)
+  vim.o.columns = math.max(vim.o.columns, w)
+  vim.o.lines = math.max(vim.o.lines, h + 2)
 end
+fit(spec.width, spec.height)
+local buf = api.nvim_create_buf(false, true)
+local win = api.nvim_open_win(buf, false, {
+  relative = "editor",
+  row = 0,
+  col = 0,
+  width = spec.width,
+  height = spec.height,
+  hide = true,
+  focusable = false,
+  style = "minimal",
+})
+local term = api.nvim_open_term(buf, {
+  force_crlf = false,
+  on_input = function(_, _, _, data)
+    if job then
+      fn.chansend(job, data)
+    end
+  end,
+})
 
-local ok, job = pcall(fn.jobstart, spec.cmd, {
+local ok
+ok, job = pcall(fn.jobstart, spec.cmd, {
   pty = true,
   width = spec.width,
   height = spec.height,
@@ -81,18 +81,13 @@ local ok, job = pcall(fn.jobstart, spec.cmd, {
     local seg = segs[#segs]
     seg.parts[#seg.parts + 1] = s
     seg.bytes = seg.bytes + #s
-    total = total + #s
-    trim()
-    for chan in pairs(clients) do
-      notify(chan, "relay", s)
-    end
+    notify("relay", s)
+    api.nvim_chan_send(term, s)
   end,
   on_exit = function(_, code)
     fn.writefile({ tostring(code) }, spec.exit_file)
     os.remove(spec.info_file)
-    for chan in pairs(clients) do
-      notify(chan, "relay_exit", code)
-    end
+    notify("relay_exit", code)
     vim.schedule(function()
       vim.cmd("qa!")
     end)
@@ -115,19 +110,17 @@ end
 --- Register a console and hand it the output so far. The reply precedes any `relay` notification on the channel.
 ---@param chan integer the console's RPC channel, as seen here
 ---@param buf integer the console's buffer in its Neovim
----@return { fresh: boolean, segments: { [1]: integer, [2]: integer, [3]: string }[] }
+---@return { segments: { [1]: integer, [2]: integer, [3]: string }[]?, error: string? }
 _G.omp_term_attach = function(chan, buf)
-  clients[chan] = buf
-  local out = {}
-  if head then
-    out[1] = { head.w, head.h, head.data }
+  if attached() then
+    return { error = "session is already attached" }
   end
+  client, client_buf = chan, buf
+  local out = {}
   for _, seg in ipairs(segs) do
     out[#out + 1] = { seg.w, seg.h, join(seg) }
   end
-  local fresh = not seen
-  seen = true
-  return { fresh = fresh, segments = out }
+  return { segments = out }
 end
 
 _G.omp_term_send = function(data)
@@ -144,6 +137,8 @@ _G.omp_term_resize = function(w, h)
   else
     segs[#segs + 1] = { w = w, h = h, parts = {}, bytes = 0 }
   end
+  fit(w, h)
+  api.nvim_win_set_config(win, { width = w, height = h })
   fn.jobresize(job, w, h)
 end
 

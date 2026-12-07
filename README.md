@@ -141,13 +141,14 @@ process ends. Pure Lua, no external multiplexer; the background Neovim is starte
 does not load there.
 
 Reattaching replays the output kept by the host, so the console has its scrollback, colors and all of Vim's motions,
-search and yank, like any terminal buffer. The host keeps the last 4 MiB of output (plus the start of the session).
+search and yank, like any terminal buffer. The host keeps the complete output in memory until the session exits,
+so memory usage and replay time grow with output volume. Only one editor can attach to a persistent session at a time.
 
 `:OmpHistory` opens a separate, read-only plain-text snapshot of the console's scrollback (Neovim's `scrollback`
 option), handy to read or search it without moving the live console. Close it with `q` (when `keymaps` is enabled).
 
 On Windows the host is started through PowerShell (`pwsh.exe`, else `powershell.exe`) in a hidden console, which can
-take a few seconds. Reattaching is immediate. On Unix the host is started directly (not yet exercised on Linux or macOS).
+take a few seconds. On Unix the host is started directly (not yet exercised on Linux or macOS).
 
 ## Attaching to a running session
 

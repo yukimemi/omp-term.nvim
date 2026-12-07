@@ -12,6 +12,7 @@ local M = {}
 ---@field prompt_win integer?
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
+---@field feed fun(data: string)? render host output without forwarding terminal replies
 ---@field size integer[]? terminal width and height last sent to `host`
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
@@ -442,7 +443,7 @@ end
 function M.relay(buf, data)
   local c = consoles[buf]
   if c and alive(c) then
-    vim.api.nvim_chan_send(c.job, data)
+    c.feed(data)
   end
 end
 
@@ -475,7 +476,7 @@ function M.reattach(host)
     pcall(vim.fn.chanclose, rpc)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     vim.notify(
-      "omp: cannot attach to this session (started by an older omp-term.nvim?): " .. tostring(state),
+      "omp: cannot attach to this session: " .. tostring(type(state) == "table" and state.error or state),
       vim.log.levels.ERROR
     )
     return nil
@@ -494,31 +495,27 @@ function M.reattach(host)
     noautocmd = true,
     style = "minimal",
   })
-  -- Replies the terminal makes to queries in output a console already answered are not omp's business. They
-  -- arrive in order, possibly deferred, so drop everything up to the reply to a status report sent after the replay.
-  local muted = not state.fresh
+  -- The host terminal answers queries. Only actual keyboard input belongs on the RPC channel.
+  local muted = false
   local term = vim.api.nvim_open_term(buf, {
     force_crlf = false,
     on_input = function(_, _, _, data)
       if muted then
-        local _, e = data:find("\27[0n", 1, true)
-        if not e then
-          return
-        end
-        muted = false
-        data = data:sub(e + 1)
+        return
       end
       if data ~= "" then
         pcall(vim.rpcnotify, rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
       end
     end,
   })
+  local function feed(data)
+    muted = true
+    vim.api.nvim_chan_send(term, data)
+    muted = false
+  end
   for _, seg in ipairs(segments) do
     vim.api.nvim_win_set_config(float, { width = seg[1], height = seg[2] })
-    vim.api.nvim_chan_send(term, seg[3])
-  end
-  if muted then
-    vim.api.nvim_chan_send(term, "\27[5n")
+    feed(seg[3])
   end
   -- Like `term://` names, minus the scheme Neovim would start a new process for on `:edit`.
   pcall(vim.api.nvim_buf_set_name, buf, ("omp://%s//%s"):format(host.cwd, host.id))
@@ -531,6 +528,7 @@ function M.reattach(host)
     host = host,
     rpc = rpc,
     started_sec = started_sec,
+    feed = feed,
     started_usec = started_usec,
   }
   open_window(buf)
