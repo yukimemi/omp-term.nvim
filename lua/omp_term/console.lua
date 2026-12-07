@@ -418,7 +418,11 @@ local function start(argv, o)
   local rpc
   if o.host then
     rpc = require("omp_term.host").connect(o.host)
-    if not rpc then
+    -- Hosts from earlier versions may still have RGB disabled. Fix them without restarting omp.
+    if not rpc or not pcall(vim.rpcrequest, rpc, "nvim_set_option_value", "termguicolors", true, vim.empty_dict()) then
+      if rpc then
+        pcall(vim.fn.chanclose, rpc)
+      end
       vim.notify("omp: the detached session is no longer running", vim.log.levels.ERROR)
       return nil
     end
@@ -501,10 +505,14 @@ end
 ---@param host OmpHost
 ---@return OmpConsole?
 function M.reattach(host)
-  return start(
-    { vim.v.progpath, "--server", host.pipe, "--remote-ui" },
-    { cwd = host.cwd, cmd = host.cmd, terminal_id = host.terminal_id, host = host }
-  )
+  return start({ vim.v.progpath, "--server", host.pipe, "--remote-ui" }, {
+    cwd = host.cwd,
+    cmd = host.cmd,
+    terminal_id = host.terminal_id,
+    host = host,
+    -- The client runs inside Neovim's RGB-capable terminal, even if the outer UI is not a TUI.
+    env = { COLORTERM = "truecolor" },
+  })
 end
 
 --- Close the console but leave omp running in its host. Only persistent consoles can detach.
