@@ -58,7 +58,7 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | `:OmpSessions` | Toggle a sidebar of running consoles and saved sessions across projects |
 | `:OmpToggle` | Show or hide the console |
 | `:OmpPrompt` | Open the prompt buffer under the console |
-| `:OmpHistory` | Open a read-only snapshot of the complete terminal scrollback for searching, yanking and reading |
+| `:OmpHistory` | Open a read-only plain-text snapshot of the complete terminal scrollback for searching and yanking |
 | `:[range]OmpSend [text]` | Add an `@file[:l1-l2]` reference to the prompt. Unsaved buffers are snapshotted to a temp file |
 | `:OmpAttach` | Pick a running omp session (`omp collab list`) and join it (`omp join`) |
 | `:OmpDetach` / `:OmpReattach` | Keep omp running without Neovim, and show it again (see Persistent sessions) |
@@ -140,9 +140,10 @@ The remote console only displays the host's current screen. Leave Terminal mode 
 history using `gg`, `G`, `j`, `k`, arrow keys, `Ctrl-u` / `Ctrl-d`, `Ctrl-b` / `Ctrl-f`, `Ctrl-y` / `Ctrl-e`,
 Page Up / Down or the mouse wheel. Press `i` or open the prompt to resume following live output.
 
-`:OmpHistory` opens a separate, read-only buffer containing the terminal history retained by Neovim's
+`:OmpHistory` opens a separate, read-only plain-text buffer containing the terminal history retained by Neovim's
 `scrollback` option, including output accumulated while the console was hidden. It is a snapshot, so search,
-Visual mode and yank work without moving the live console. Close it with `q` (when `keymaps` is enabled).
+Visual mode and yank work without moving the live console. Use the console's scroll motions above to read output
+with its original terminal colors. Close the snapshot with `q` (when `keymaps` is enabled).
 
 On Windows the host is started through PowerShell (`pwsh.exe`, else `powershell.exe`) in a hidden console, which can
 take a few seconds. Reattaching is immediate. On Unix the host is started directly (not yet exercised on Linux or macOS).

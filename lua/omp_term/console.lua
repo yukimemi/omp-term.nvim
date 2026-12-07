@@ -12,7 +12,7 @@ local M = {}
 ---@field prompt_win integer?
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
----@field scrolling boolean? the host is in Normal mode for scrollback navigation
+---@field scrolling integer[]? host cursor screen row, column and height while reviewing scrollback
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
 local consoles = {}
@@ -122,15 +122,67 @@ local function resume(c)
   end
 end
 
+--- Move the host's real cursor and return its position within the remote UI's screen.
+local function host_motion(c, keys)
+  if not c.scrolling then
+    if not host_input(c, [[<C-\><C-n>]]) then
+      return
+    end
+    -- nvim_input queues keys. Wait for the host's Terminal-mode loop to exit
+    -- before executing a Normal-mode command, or that loop can restore its cursor.
+    local ready = vim.wait(500, function()
+      local ok, mode = pcall(vim.rpcrequest, c.rpc, "nvim_get_mode")
+      return ok and vim.startswith(mode.mode, "n")
+    end, 10)
+    if not ready then
+      vim.notify("omp: cannot enter host Normal mode", vim.log.levels.ERROR)
+      return
+    end
+  end
+  local ok, view = pcall(
+    vim.rpcrequest,
+    c.rpc,
+    "nvim_exec_lua",
+    [[
+      vim.cmd.normal({ args = { vim.keycode(...) }, bang = true })
+      return { vim.fn.winline(), vim.fn.wincol(), vim.api.nvim_win_get_height(0) }
+    ]],
+    { keys }
+  )
+  if not ok then
+    vim.notify("omp: cannot move host cursor", vim.log.levels.ERROR)
+    return
+  end
+  return view
+end
+
+local function sync_cursor(c, win, view)
+  if c.scrolling ~= view or not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= c.buf then
+    return
+  end
+  local last = vim.api.nvim_buf_line_count(c.buf)
+  local top = math.max(1, last - view[3] + 1)
+  local row = math.min(last, top + view[1] - 1)
+  local col = math.max(0, vim.fn.virtcol2col(win, row, view[2]) - 1)
+  vim.api.nvim_win_call(win, function()
+    vim.fn.winrestview({ lnum = row, col = col, topline = top, leftcol = 0 })
+  end)
+end
+
 local function scroll_keymaps(c)
   local function map(lhs, rhs, multiplier)
     vim.keymap.set("n", lhs, function()
       local count = multiplier and tostring(vim.v.count1 * multiplier)
         or (vim.v.count > 0 and tostring(vim.v.count) or "")
-      -- The outer terminal must display the host's current screen, not its own scrollback.
-      vim.cmd("normal! G")
-      if host_input(c, [[<C-\><C-n>]] .. count .. rhs) then
-        c.scrolling = true
+      local view = host_motion(c, count .. rhs)
+      if view then
+        c.scrolling = view
+        local win = vim.api.nvim_get_current_win()
+        sync_cursor(c, win, view)
+        -- The remote UI and terminal buffer repaint asynchronously.
+        vim.defer_fn(function()
+          sync_cursor(c, win, view)
+        end, 30)
       end
     end, { buffer = c.buf, desc = "omp: scroll host " .. lhs })
   end
@@ -470,7 +522,7 @@ end
 function M.follow(c)
   resume(c)
   local function go()
-    local win = alive(c) and M.win_of(c.buf)
+    local win = not c.scrolling and alive(c) and M.win_of(c.buf)
     if win then
       vim.api.nvim_win_call(win, function()
         vim.cmd("normal! G")
