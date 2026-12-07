@@ -280,10 +280,11 @@ function M.active(c)
   local size = (uv.fs_stat(crumb.path) or {}).size or 0
   local cached = active_reads[crumb.path]
   if not (cached and (cached.size == size or (cached.size >= HEADER and size >= cached.size))) then
-    cached = { size = size, session = M.read(crumb.path) or false }
+    local session = M.read(crumb.path)
+    cached = session and { size = size, session = session }
     active_reads[crumb.path] = cached
   end
-  return cached.session or { path = crumb.path, cwd = crumb.cwd, name = "Untitled" }
+  return cached and cached.session or { path = crumb.path, cwd = crumb.cwd, name = "Untitled" }
 end
 
 function M.cleanup(c)

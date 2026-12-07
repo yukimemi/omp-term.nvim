@@ -90,7 +90,7 @@ local function descendant(pid, root)
     seen[cur] = true
     local ok, proc = pcall(api.nvim_get_proc, cur)
     if not ok or type(proc) ~= "table" or type(proc.ppid) ~= "number" then
-      break
+      return false
     end
     cur = proc.ppid
   end
