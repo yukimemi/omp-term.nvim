@@ -66,11 +66,27 @@ local function update_status(res)
         if by_session[h.sessionId] ~= nil then
           by_session[h.sessionId] = false
         else
-          by_session[h.sessionId] = state
+          by_session[h.sessionId] = type(h.pid) == "number" and h.pid or false
         end
       end
     end
   end
+end
+
+local function descendant(pid, root)
+  local seen = {}
+  while pid > 0 and not seen[pid] do
+    if pid == root then
+      return true
+    end
+    seen[pid] = true
+    local ok, proc = pcall(api.nvim_get_proc, pid)
+    if not ok or type(proc) ~= "table" or type(proc.ppid) ~= "number" then
+      return false
+    end
+    pid = proc.ppid
+  end
+  return false
 end
 
 local function status(item)
@@ -78,7 +94,7 @@ local function status(item)
   local host = item.host or (c and c.host)
   local pid
   if host then
-    pid = host.omp_pid
+    pid = host.omp_pid or host.pid
   elseif c then
     local ok, result = pcall(vim.fn.jobpid, c.job)
     if ok and result > 0 then
@@ -88,8 +104,13 @@ local function status(item)
   if pid and by_pid[pid] then
     return by_pid[pid]
   end
-  -- A launcher may have a different PID from omp, and older hosts may lack omp_pid.
-  return (item.session and by_session[item.session.id]) or "unknown"
+  -- A wrapper (or an older host) can own the published omp as a descendant.
+  -- A session ID alone cannot distinguish another process using the same transcript.
+  local candidate = item.session and by_session[item.session.id]
+  if pid and candidate and descendant(candidate, pid) then
+    return by_pid[candidate]
+  end
+  return "unknown"
 end
 
 local function project(cwd)
