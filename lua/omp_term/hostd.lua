@@ -4,17 +4,51 @@
 local spec = vim.json.decode(vim.env.OMP_TERM_HOST)
 local api, fn = vim.api, vim.fn
 
--- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
--- only replays correctly at the size it was written for.
----@type { w: integer, h: integer, parts: string[], bytes: integer }[]
-local segs = { { w = spec.width, h = spec.height, parts = {}, bytes = 0 } }
+-- A byte offset in the raw stream is not a terminal state checkpoint. Spool the complete stream to a temporary
+-- file, with bounded records carrying the terminal size. This keeps the host and each replay RPC bounded.
+local CHUNK = 256 * 1024
+local journal, journal_error = io.tmpfile()
+local written, replay_offset = 0, nil
+local width, height = spec.width, spec.height
+
+local function record(data)
+  if not journal then
+    return
+  end
+  local pos = 1
+  repeat
+    local part = data:sub(pos, pos + CHUNK - 1)
+    local header = ("%d %d %d\n"):format(width, height, #part)
+    local ok, err = journal:seek("set", written)
+    if ok then
+      ok, err = journal:write(header, part)
+    end
+    if ok then
+      ok, err = journal:flush()
+    end
+    if not ok then
+      journal_error = err
+      journal:close()
+      journal = nil
+      return
+    end
+    written = written + #header + #part
+    pos = pos + #part
+  until pos > #data
+end
+record("")
+if not journal then
+  fn.writefile({ "1" }, spec.exit_file)
+  vim.cmd("cquit")
+  return
+end
 -- Only one console can own the PTY dimensions at a time.
 local client, client_buf
 local job
 
 local function attached()
   if client and next(api.nvim_get_chan_info(client)) == nil then
-    client, client_buf = nil, nil
+    client, client_buf, replay_offset = nil, nil, nil
   end
   return client ~= nil
 end
@@ -31,15 +65,8 @@ local function notify(method, ...)
   end
 end
 
-local function join(seg)
-  if #seg.parts > 1 then
-    seg.parts = { table.concat(seg.parts) }
-  end
-  return seg.parts[1] or ""
-end
-
--- Keep the complete stream: neither a byte offset nor a newline is a terminal state checkpoint.
 -- A float cannot size a terminal beyond the headless editor's grid.
+-- Keep the embedded terminal at the PTY size for accurate query responses.
 local function fit(w, h)
   vim.o.columns = math.max(vim.o.columns, w)
   vim.o.lines = math.max(vim.o.lines, h + 2)
@@ -78,15 +105,18 @@ ok, job = pcall(fn.jobstart, spec.cmd, {
     if s == "" then
       return
     end
-    local seg = segs[#segs]
-    seg.parts[#seg.parts + 1] = s
-    seg.bytes = seg.bytes + #s
-    notify("relay", s)
+    record(s)
+    if not replay_offset then
+      notify("relay", s)
+    end
     api.nvim_chan_send(term, s)
   end,
   on_exit = function(_, code)
     fn.writefile({ tostring(code) }, spec.exit_file)
     os.remove(spec.info_file)
+    if journal then
+      journal:close()
+    end
     notify("relay_exit", code)
     vim.schedule(function()
       vim.cmd("qa!")
@@ -107,20 +137,34 @@ if not terminal_id then
   end
 end
 
---- Register a console and hand it the output so far. The reply precedes any `relay` notification on the channel.
----@param chan integer the console's RPC channel, as seen here
----@param buf integer the console's buffer in its Neovim
----@return { segments: { [1]: integer, [2]: integer, [3]: string }[]?, error: string? }
+--- Claim the session and start incremental replay. Live output is withheld until the reader catches up.
 _G.omp_term_attach = function(chan, buf)
   if attached() then
     return { error = "session is already attached" }
   end
-  client, client_buf = chan, buf
-  local out = {}
-  for _, seg in ipairs(segs) do
-    out[#out + 1] = { seg.w, seg.h, join(seg) }
+  if not journal then
+    return { error = "terminal replay unavailable: " .. tostring(journal_error) }
   end
-  return { segments = out }
+  client, client_buf, replay_offset = chan, buf, 0
+  return { replay = true, width = spec.width, height = spec.height }
+end
+
+_G.omp_term_replay = function()
+  if not journal then
+    return { error = "terminal replay unavailable: " .. tostring(journal_error) }
+  end
+  if replay_offset == written then
+    replay_offset = nil
+    return { done = true }
+  end
+  assert(journal:seek("set", replay_offset))
+  local header = assert(journal:read("*l"))
+  local w, h, n = header:match("^(%d+) (%d+) (%d+)$")
+  n = tonumber(n)
+  local data = n == 0 and "" or assert(journal:read(n))
+  assert(#data == n, "incomplete terminal journal record")
+  replay_offset = replay_offset + #header + 1 + n
+  return { width = tonumber(w), height = tonumber(h), data = data }
 end
 
 _G.omp_term_send = function(data)
@@ -128,15 +172,11 @@ _G.omp_term_send = function(data)
 end
 
 _G.omp_term_resize = function(w, h)
-  local last = segs[#segs]
-  if last.w == w and last.h == h then
+  if width == w and height == h then
     return
   end
-  if last.bytes == 0 then
-    last.w, last.h = w, h
-  else
-    segs[#segs + 1] = { w = w, h = h, parts = {}, bytes = 0 }
-  end
+  width, height = w, h
+  record("")
   fit(w, h)
   api.nvim_win_set_config(win, { width = w, height = h })
   fn.jobresize(job, w, h)

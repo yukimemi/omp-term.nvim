@@ -13,6 +13,7 @@ local M = {}
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
 ---@field feed fun(data: string)? render host output without forwarding terminal replies
+---@field replaying boolean? host output is still being replayed
 ---@field size integer[]? terminal width and height last sent to `host`
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
@@ -119,7 +120,7 @@ function M.list()
   return out
 end
 
---- Terminal size of a buffer as Neovim computes it: the smallest of the windows showing it.
+--- Terminal size of a buffer as Neovim computes it: the maximum width and height across its windows.
 ---@param buf integer
 ---@return integer? width
 ---@return integer? height
@@ -127,8 +128,8 @@ local function term_size(buf)
   local w, h
   for _, win in ipairs(vim.fn.win_findbuf(buf)) do
     local info = vim.fn.getwininfo(win)[1]
-    w = math.min(w or math.huge, info.width - info.textoff)
-    h = math.min(h or math.huge, info.height)
+    w = math.max(w or 0, info.width - info.textoff)
+    h = math.max(h or 0, info.height)
   end
   return w, h
 end
@@ -136,6 +137,9 @@ end
 --- omp's pseudo terminal lives in the host; keep it the size of the console's terminal here.
 ---@param c OmpConsole
 local function sync_size(c)
+  if c.replaying then
+    return
+  end
   local w, h = term_size(c.buf)
   if not w or w < 1 or h < 1 or (c.size and c.size[1] == w and c.size[2] == h) then
     return
@@ -472,67 +476,135 @@ function M.reattach(host)
     local chan = vim.rpcrequest(rpc, "nvim_get_api_info")[1]
     return vim.rpcrequest(rpc, "nvim_exec_lua", "return _G.omp_term_attach(...)", { chan, buf })
   end)
-  if not ok or type(state) ~= "table" or type(state.segments) ~= "table" or #state.segments == 0 then
+  if not ok or type(state) ~= "table" or state.replay ~= true then
     pcall(vim.fn.chanclose, rpc)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     vim.notify(
-      "omp: cannot attach to this session: " .. tostring(type(state) == "table" and state.error or state),
+      "omp: cannot attach to this session: "
+        .. tostring(type(state) == "table" and (state.error or "incompatible host version") or state),
       vim.log.levels.ERROR
     )
     return nil
   end
   local started_sec, started_usec = vim.uv.gettimeofday()
-  local segments = state.segments
-  -- Each segment replays at the size it was written for, in a hidden window that alone sizes the terminal.
-  local float = vim.api.nvim_open_win(buf, false, {
-    relative = "editor",
-    row = 0,
-    col = 0,
-    width = segments[1][1],
-    height = segments[1][2],
-    hide = true,
-    focusable = false,
-    noautocmd = true,
-    style = "minimal",
-  })
-  -- The host terminal answers queries. Only actual keyboard input belongs on the RPC channel.
-  local muted = false
-  local term = vim.api.nvim_open_term(buf, {
-    force_crlf = false,
-    on_input = function(_, _, _, data)
-      if muted then
-        return
-      end
-      if data ~= "" then
-        pcall(vim.rpcnotify, rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
-      end
-    end,
-  })
-  local function feed(data)
-    muted = true
-    vim.api.nvim_chan_send(term, data)
-    muted = false
+  local columns, lines = vim.o.columns, vim.o.lines
+  local function fit(w, h)
+    if w > vim.o.columns then
+      vim.o.columns = w
+    end
+    if h + 2 > vim.o.lines then
+      vim.o.lines = h + 2
+    end
   end
-  for _, seg in ipairs(segments) do
-    vim.api.nvim_win_set_config(float, { width = seg[1], height = seg[2] })
-    feed(seg[3])
+  local float
+  local c
+  local success, replay_error = pcall(function()
+    fit(state.width, state.height)
+    float = vim.api.nvim_open_win(buf, false, {
+      relative = "editor",
+      row = 0,
+      col = 0,
+      width = state.width,
+      height = state.height,
+      hide = true,
+      focusable = false,
+      noautocmd = true,
+      style = "minimal",
+    })
+    -- The host answers all queries. Immediate replies are emitted inside chan_send; a TermRequest
+    -- delays subsequent replies until after its autocmd, so suppress that flush as well.
+    local muted, deferred = false, 0
+    vim.api.nvim_create_autocmd("TermRequest", {
+      buffer = buf,
+      callback = function()
+        deferred = deferred + 1
+        vim.schedule(function()
+          deferred = deferred - 1
+        end)
+      end,
+    })
+    local term = vim.api.nvim_open_term(buf, {
+      force_crlf = false,
+      on_input = function(_, _, _, data)
+        if not muted and deferred == 0 and c and not c.replaying and data ~= "" then
+          pcall(vim.rpcnotify, rpc, "nvim_exec_lua", "return _G.omp_term_send(...)", { data })
+        end
+      end,
+    })
+    local function feed(data)
+      muted = true
+      vim.api.nvim_chan_send(term, data)
+      muted = false
+    end
+    c = {
+      buf = buf,
+      job = term,
+      cwd = host.cwd,
+      cmd = host.cmd,
+      terminal_id = host.terminal_id,
+      host = host,
+      rpc = rpc,
+      started_sec = started_sec,
+      started_usec = started_usec,
+      feed = feed,
+      replaying = true,
+    }
+    -- Install the receiver before the final replay RPC switches the host to live notifications.
+    consoles[buf] = c
+    local w, h = state.width, state.height
+    local bytes = 0
+    while true do
+      local part = vim.rpcrequest(rpc, "nvim_exec_lua", "return _G.omp_term_replay()", {})
+      if part.error then
+        error(part.error)
+      end
+      if part.done then
+        break
+      end
+      if w ~= part.width or h ~= part.height then
+        w, h = part.width, part.height
+        fit(w, h)
+        vim.api.nvim_win_set_config(float, { width = w, height = h })
+      end
+      if vim.api.nvim_win_get_width(float) ~= w or vim.api.nvim_win_get_height(float) ~= h then
+        error("editor cannot replay the terminal at " .. w .. "x" .. h)
+      end
+      feed(part.data)
+      bytes = bytes + #part.data
+      if bytes >= 4 * 1024 * 1024 then
+        bytes = 0
+        local _, reason = vim.wait(1)
+        if reason == -2 then
+          error("terminal replay interrupted")
+        end
+      end
+    end
+    if consoles[buf] ~= c or not alive(c) then
+      error("session ended during replay")
+    end
+  end)
+  if float and vim.api.nvim_win_is_valid(float) then
+    vim.api.nvim_win_close(float, true)
   end
+  -- Restore the real editor dimensions before opening the console. With no display window, the
+  -- terminal retains its last replay size until the actual console window is created.
+  if vim.o.columns ~= columns then
+    vim.o.columns = columns
+  end
+  if vim.o.lines ~= lines then
+    vim.o.lines = lines
+  end
+  if not success then
+    consoles[buf] = nil
+    pcall(vim.fn.chanclose, rpc)
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    vim.notify("omp: cannot replay this session: " .. tostring(replay_error), vim.log.levels.ERROR)
+    return nil
+  end
+  c.replaying = false
   -- Like `term://` names, minus the scheme Neovim would start a new process for on `:edit`.
   pcall(vim.api.nvim_buf_set_name, buf, ("omp://%s//%s"):format(host.cwd, host.id))
-  local c = {
-    buf = buf,
-    job = term,
-    cwd = host.cwd,
-    cmd = host.cmd,
-    terminal_id = host.terminal_id,
-    host = host,
-    rpc = rpc,
-    started_sec = started_sec,
-    feed = feed,
-    started_usec = started_usec,
-  }
   open_window(buf)
-  vim.api.nvim_win_close(float, true)
   register(c)
   sync_size(c)
   watch()
