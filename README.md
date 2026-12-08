@@ -76,7 +76,9 @@ consoles. Exit omp first, or use `:qa!` to force Neovim to quit.
 `:OmpSessions` opens a left sidebar. Running sessions are listed first, including hidden and detached consoles,
 external Collab hosts (such as those started by omp-deck), and saved sessions owned by another running omp process
 (including omp-deck Direct sessions). History shows the most recently modified saved sessions across projects,
-with the session title (or first prompt) and project name.
+with the session title (or first prompt) and project name. Empty transcripts are omitted from History.
+Collab guests and their published original session share one Running entry when the replica identifies its parent;
+selecting it prefers an existing console.
 
 Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.
 The sidebar polls `omp collab list --json` asynchronously while it is open, even when no console is open.
