@@ -457,7 +457,7 @@ function M.relay_exit(buf, code)
   end
 end
 
---- Show a running host in a new console window: replay its output so far, then follow it live.
+--- Replay a running host's output, or join an older host through Collab if published.
 ---@param host OmpHost
 ---@return OmpConsole?
 function M.reattach(host)
@@ -471,7 +471,17 @@ function M.reattach(host)
   local ok, state = pcall(function()
     local chan = vim.rpcrequest(rpc, "nvim_get_api_info")[1]
     local function claim()
-      return vim.rpcrequest(rpc, "nvim_exec_lua", "return _G.omp_term_attach(...)", { chan, buf })
+      return vim.rpcrequest(
+        rpc,
+        "nvim_exec_lua",
+        [[
+        if type(_G.omp_term_attach) ~= "function" then
+          return { legacy = true }
+        end
+        return _G.omp_term_attach(...)
+      ]],
+        { chan, buf }
+      )
     end
     local result = claim()
     if type(result) == "table" and result.repaint then
@@ -485,7 +495,11 @@ function M.reattach(host)
   if not ok or type(state) ~= "table" or type(state.segments) ~= "table" or #state.segments == 0 then
     pcall(vim.fn.chanclose, rpc)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    local reason = type(state) == "table" and state.error or "started by an older omp-term.nvim?"
+    if ok and type(state) == "table" and state.legacy == true then
+      require("omp_term.attach").join_host(host)
+      return nil
+    end
+    local reason = not ok and tostring(state) or type(state) == "table" and state.error or "invalid host reply"
     vim.notify("omp: cannot attach to this session: " .. tostring(reason), vim.log.levels.ERROR)
     return nil
   end
