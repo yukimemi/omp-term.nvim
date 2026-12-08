@@ -134,31 +134,58 @@ function M.read(path)
   }
 end
 
---- A large metadata entry can hide the first message past the title-reading window.
+--- Scan beyond the title window without reading or decoding an unbounded JSONL entry.
 local function has_conversation(path, checkpoint)
   local file = io.open(path, "rb")
   if not file then
     return nil
   end
   local complete = true
+  local pending = ""
   while true do
-    local line, err = file:read("*l")
-    if not line then
+    local chunk, err = file:read(HEADER)
+    if not chunk then
       file:close()
-      if not err and complete then
+      if err then
+        return nil
+      end
+      if pending and pending ~= "" then
+        local ok, entry = pcall(vim.json.decode, pending)
+        if ok and conversation(entry) then
+          return true
+        end
+        complete = complete and ok and type(entry) == "table"
+      end
+      if complete then
         return false
       end
       return nil
     end
-    if line ~= "" then
-      local ok, entry = pcall(vim.json.decode, line)
-      if ok and conversation(entry) then
-        file:close()
-        return true
+    local offset = 1
+    while offset <= #chunk do
+      local newline = chunk:find("\n", offset, true)
+      local last = newline and newline - 1 or #chunk
+      if pending and #pending + last - offset + 1 <= HEADER then
+        pending = pending .. chunk:sub(offset, last)
+      else
+        -- An oversized entry is unknown, not proof that the transcript is empty.
+        pending = nil
+        complete = false
       end
-      complete = complete and ok and type(entry) == "table"
+      if newline then
+        if pending and pending ~= "" then
+          local ok, entry = pcall(vim.json.decode, pending)
+          if ok and conversation(entry) then
+            file:close()
+            return true
+          end
+          complete = complete and ok and type(entry) == "table"
+        end
+        pending = ""
+      end
+      offset = last + (newline and 2 or 1)
+      checkpoint()
     end
-    checkpoint()
   end
 end
 
@@ -400,6 +427,7 @@ function M.active(c)
   then
     local session = M.read(crumb.path)
     cached = session and { size = size, ino = info and info.ino, session = session }
+    active_reads[crumb.path] = cached
   end
   return cached and cached.session or { path = crumb.path, cwd = crumb.cwd, name = "Untitled" }
 end
