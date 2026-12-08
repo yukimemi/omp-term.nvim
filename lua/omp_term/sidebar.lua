@@ -4,6 +4,8 @@ local console = require("omp_term.console")
 local sessions = require("omp_term.sessions")
 local views = {}
 local history = {}
+local leased = {}
+local last_scan = 0
 local history_ready = false
 local scanning = false
 local pending = false
@@ -11,6 +13,7 @@ local active_paths = {}
 local timer_running = false
 local status_pending = false
 local by_pid, by_session = {}, {}
+local published_hosts = {}
 local status_hl = {
   ["input required"] = "DiagnosticWarn",
   busy = "DiagnosticInfo",
@@ -19,39 +22,13 @@ local status_hl = {
 }
 local ns = api.nvim_create_namespace("omp_term_sessions")
 
---- Running omp sessions: console buffers, plus detached hosts no console shows. A detached omp still
---- holds its session file, so it must not be offered as history (resuming it would fork the session).
-local function running()
-  local list, paths = {}, {}
-  local shown = {}
-  local function add(item)
-    if item.session then
-      paths[sessions.path_key(item.session.path)] = item
-    end
-    list[#list + 1] = item
-  end
-  for _, c in ipairs(console.list()) do
-    if c.host then
-      shown[c.host.id] = true
-    end
-    add({ console = c, session = sessions.active(c) })
-  end
-  for _, h in ipairs(require("omp_term.host").list()) do
-    if not shown[h.id] then
-      local ok, session = pcall(sessions.active, { cmd = h.cmd, terminal_id = h.terminal_id })
-      add({ host = h, session = ok and session or nil })
-    end
-  end
-  return list, paths
-end
-
 -- nvim_get_proc costs about 0.1 s per call on Windows, and a live process keeps its parent: published pid -> root
 -- pid -> whether the first descends from the second. Kept only for pids omp still publishes, so a pid reused after
 -- its process ended starts over.
 local ancestry = {}
 
 local function update_status(res)
-  by_pid, by_session = {}, {}
+  by_pid, by_session, published_hosts = {}, {}, {}
   if res.code ~= 0 then
     return
   end
@@ -60,11 +37,10 @@ local function update_status(res)
     return
   end
   for _, h in ipairs(data.hosts) do
-    if type(h) == "table" then
-      local state = h.inputRequired == true and "input required"
-        or (h.busy == true and "busy" or (h.busy == false and "idle" or "unknown"))
+    if type(h) == "table" and type(h.instanceId) == "string" and type(h.cwd) == "string" then
+      published_hosts[#published_hosts + 1] = h
       if type(h.pid) == "number" then
-        by_pid[h.pid] = state
+        by_pid[h.pid] = h
       end
       if type(h.sessionId) == "string" and h.sessionId ~= "" then
         -- A transcript may be open in more than one process. Do not guess which is which.
@@ -106,7 +82,7 @@ local function descendant(pid, root)
   return found
 end
 
-local function status(item)
+local function published(item)
   local c = item.console
   local host = item.host or (c and c.host)
   local pid
@@ -127,14 +103,70 @@ local function status(item)
   if pid and candidate and descendant(candidate, pid) then
     return by_pid[candidate]
   end
-  return "unknown"
+end
+
+local function status(h)
+  return h
+      and (h.inputRequired == true and "input required" or (h.busy == true and "busy" or (h.busy == false and "idle" or "unknown")))
+    or "unknown"
+end
+
+--- Prefer the local console/host for a published process; never match processes by title.
+local function running()
+  local list, paths, ids = {}, {}, {}
+  local shown, matched = {}, {}
+  local function add(item)
+    local s = item.session
+    if s then
+      paths[sessions.path_key(s.path)] = item
+      if s.id then
+        ids[s.id] = true
+      end
+    end
+    local h = published(item)
+    item.collab = h
+    if h then
+      matched[h.instanceId] = true
+      if type(h.sessionId) == "string" then
+        ids[h.sessionId] = true
+      end
+    end
+    list[#list + 1] = item
+  end
+  for _, c in ipairs(console.list()) do
+    if c.host then
+      shown[c.host.id] = true
+    end
+    add({ key = c.buf, console = c, session = sessions.active(c) })
+  end
+  for _, h in ipairs(require("omp_term.host").list()) do
+    if not shown[h.id] then
+      local ok, session = pcall(sessions.active, { cmd = h.cmd, terminal_id = h.terminal_id })
+      add({ key = h.id, host = h, session = ok and session or nil })
+    end
+  end
+  for _, h in ipairs(published_hosts) do
+    if not matched[h.instanceId] then
+      list[#list + 1] = { key = "collab:" .. h.instanceId, collab = h }
+      if type(h.sessionId) == "string" then
+        ids[h.sessionId] = true
+      end
+    end
+  end
+  for _, s in ipairs(leased) do
+    if not ids[s.id] and not paths[s.key] then
+      list[#list + 1] = { key = s.path, session = s, external = true }
+      ids[s.id] = true
+    end
+  end
+  return list, paths, ids
 end
 
 local function project(cwd)
   return sessions.label(vim.fs.basename(vim.fs.normalize(cwd)))
 end
 
-local function render(view, list, paths)
+local function render(view, list, paths, ids)
   local lines, entries, headings, states = {}, {}, {}, {}
   local function heading(text)
     lines[#lines + 1] = text
@@ -149,7 +181,7 @@ local function render(view, list, paths)
   heading("OMP SESSIONS")
   heading("Running")
   for _, item in ipairs(list) do
-    local c, s, h = item.console, item.session, item.host
+    local c, s, h, collab = item.console, item.session, item.host, item.collab
     local shown = false
     if c then
       for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
@@ -159,19 +191,20 @@ local function render(view, list, paths)
         end
       end
     end
-    local cwd = c and c.cwd or h.cwd
-    local name = s and s.name or (c and sessions.label(vim.b[c.buf].term_title) or "")
+    local cwd = (c and c.cwd) or (h and h.cwd) or (collab and collab.cwd) or s.cwd
+    local name = s and s.name
+      or (collab and type(collab.sessionName) == "string" and sessions.label(collab.sessionName))
+      or (c and sessions.label(vim.b[c.buf].term_title))
+      or ""
     if name == "" or name:sub(1, 7) == "term://" then
       name = project(cwd)
     end
-    local state = status(item)
-    local visibility = c and (shown and "shown" or "hidden") or "detached"
+    local state = status(collab)
+    local visibility = c and (shown and "shown" or "hidden")
+      or (h and "detached")
+      or (collab and "collab" or "external")
     states[#lines + 1] = state
-    row(
-      c and { key = c.buf, console = c } or { key = h.id, host = h },
-      "● " .. name,
-      state .. " · " .. visibility .. " · " .. project(s and s.cwd or cwd)
-    )
+    row(item, "● " .. name, state .. " · " .. visibility .. " · " .. project(s and s.cwd or cwd))
   end
   if #list == 0 then
     lines[#lines + 1] = "  (none)"
@@ -180,7 +213,7 @@ local function render(view, list, paths)
   heading(scanning and "History (refreshing…)" or "History")
   local count = 0
   for _, s in ipairs(history) do
-    if not paths[s.key] then
+    if not paths[s.key] and not ids[s.id] then
       row(
         { key = s.path, session = s },
         "○ " .. s.name,
@@ -233,8 +266,8 @@ local function refresh(scan, poll)
   if not next(views) then
     return
   end
-  local list, paths = running()
-  if poll and not status_pending and #list > 0 then
+  local list, paths, ids = running()
+  if poll and not status_pending then
     status_pending = true
     local ok = pcall(vim.system, { require("omp_term").exe(), "collab", "list", "--json" }, {
       text = true,
@@ -248,20 +281,34 @@ local function refresh(scan, poll)
     end)
     if not ok then
       status_pending = false
-      by_pid, by_session = {}, {}
+      by_pid, by_session, published_hosts = {}, {}, {}
     end
-  elseif #list == 0 then
-    by_pid, by_session = {}, {}
   end
-  local changed = not vim.deep_equal(active_paths, paths)
+  local changed = false
+  for path in pairs(paths) do
+    if not active_paths[path] then
+      changed = true
+      break
+    end
+  end
+  if not changed then
+    for path in pairs(active_paths) do
+      if not paths[path] then
+        changed = true
+        break
+      end
+    end
+  end
   active_paths = paths
   if scan or changed or (not history_ready and not scanning) then
     if scanning then
       pending = pending or scan or changed
     else
       scanning = true
-      sessions.list(paths, function(result)
+      last_scan = vim.uv.now()
+      sessions.list(paths, function(result, live)
         history = result
+        leased = live or {}
         history_ready = true
         scanning = false
         local rescan = pending
@@ -271,12 +318,12 @@ local function refresh(scan, poll)
     end
   end
   for _, view in pairs(views) do
-    render(view, list, paths)
+    render(view, list, paths, ids)
   end
 end
 
 local function tick()
-  refresh(false, true)
+  refresh(not scanning and vim.uv.now() - last_scan >= 10000, true)
   if next(views) then
     vim.defer_fn(tick, 2000)
   else
@@ -311,9 +358,14 @@ local function open_row(view)
   elseif entry.host then
     from_sidebar(view)
     console.reattach(entry.host)
+  elseif entry.collab then
+    from_sidebar(view)
+    require("omp_term.attach").join(entry.collab)
+  elseif entry.external then
+    vim.notify("omp: session is running in another client; publish it via collab to attach", vim.log.levels.WARN)
   else
     local s = entry.session
-    local _, paths = running()
+    local _, paths, ids = running()
     local item = paths[sessions.path_key(s.path)]
     if item and item.console then
       from_sidebar(view)
@@ -321,14 +373,36 @@ local function open_row(view)
     elseif item then
       from_sidebar(view)
       console.reattach(item.host)
-    elseif vim.uv.fs_stat(s.path) then
-      from_sidebar(view)
-      local stat = vim.uv.fs_stat(s.cwd)
-      require("omp_term").open({ "--resume", s.path }, true, stat and stat.type == "directory" and s.cwd or nil)
+    elseif ids[s.id] then
+      vim.notify("omp: session is already running; select it under Running", vim.log.levels.WARN)
+      refresh(true, true)
     else
-      vim.notify("omp: session no longer exists", vim.log.levels.WARN)
-      refresh(true)
-      return
+      if view.opening then
+        return
+      end
+      view.opening = true
+      sessions.lease({ s.id }, function(held, unknown)
+        view.opening = false
+        if
+          views[view.tab] ~= view
+          or api.nvim_get_current_tabpage() ~= view.tab
+          or not api.nvim_win_is_valid(view.win)
+          or api.nvim_win_get_buf(view.win) ~= view.buf
+        then
+          return
+        end
+        if not held or held[s.id] or unknown[s.id] then
+          vim.notify("omp: session is running or ownership could not be checked; not resuming", vim.log.levels.WARN)
+          refresh(true, true)
+        elseif vim.uv.fs_stat(s.path) then
+          from_sidebar(view)
+          local stat = vim.uv.fs_stat(s.cwd)
+          require("omp_term").open({ "--resume", s.path }, true, stat and stat.type == "directory" and s.cwd or nil)
+        else
+          vim.notify("omp: session no longer exists", vim.log.levels.WARN)
+          refresh(true)
+        end
+      end)
     end
   end
   refresh(false)

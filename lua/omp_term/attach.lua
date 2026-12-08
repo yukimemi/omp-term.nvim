@@ -37,6 +37,21 @@ local function format(h)
   return ("[%s] %s  (%s)  %s"):format(state, name, model, h.cwd)
 end
 
+--- Join a specific published host, requesting only the access it offers.
+function M.join(h)
+  local exe = require("omp_term").exe()
+  local args = { exe, "collab", "link", h.instanceId, "--json" }
+  if h.access == "view" then
+    table.insert(args, "--view")
+  end
+  run(args, function(r)
+    local link = decode(r)
+    if link and link.url then
+      require("omp_term.console").open({ exe, "join", link.url })
+    end
+  end)
+end
+
 --- Pick a live omp session from `omp collab list` and join it in a console.
 function M.attach()
   local exe = require("omp_term").exe()
@@ -56,16 +71,7 @@ function M.attach()
       if not h then
         return
       end
-      local args = { exe, "collab", "link", h.instanceId, "--json" }
-      if h.access == "view" then
-        table.insert(args, "--view")
-      end
-      run(args, function(r)
-        local link = decode(r)
-        if link and link.url then
-          require("omp_term.console").open({ exe, "join", link.url })
-        end
-      end)
+      M.join(h)
     end)
   end)
 end

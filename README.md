@@ -73,24 +73,29 @@ consoles. Exit omp first, or use `:qa!` to force Neovim to quit.
 
 ## Session sidebar
 
-`:OmpSessions` opens a left sidebar. Running consoles are listed first, including hidden ones. History shows the
-most recently modified saved sessions across projects, with the session title (or first prompt) and project name.
+`:OmpSessions` opens a left sidebar. Running sessions are listed first, including hidden and detached consoles,
+external Collab hosts (such as those started by omp-deck), and saved sessions owned by another running omp process
+(including omp-deck Direct sessions). History shows the most recently modified saved sessions across projects,
+with the session title (or first prompt) and project name.
 
-Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` for consoles whose status is
-unavailable. The sidebar polls `omp collab list --json` asynchronously while it is open, including for hidden and
-detached consoles. Enable automatic publishing with `omp config set collab.autoStart control` if needed.
+Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.
+The sidebar polls `omp collab list --json` asynchronously while it is open, even when no console is open.
+Enable automatic publishing with `omp config set collab.autoStart control` if needed.
+External sessions without Collab are detected using `omp session lease --json`; their status is `unknown`
+and they must be controlled from their original client. A Direct session that has not saved a transcript yet
+cannot be discovered this way.
 
 | Key | Action |
 | --- | --- |
-| `<CR>` | Focus a running console or resume a saved session in a new console |
+| `<CR>` | Focus a running console, join an external Collab session, or resume a saved session |
 | `n` | Start a new console |
 | `r` | Refresh the list |
 | `q` | Close the sidebar without stopping any console |
 
-Running consoles refresh automatically. Saved history is read locally from omp's session files, with no extension or
-relay required. History loads without blocking the editor; reopening the sidebar shows the cached list immediately
-and refreshes it in the background. Sessions associated with a running console via omp's terminal breadcrumb are
-shown only under Running. For an alternate session directory, set `sessions_dir`. Press `r` to refresh on demand.
+Running sessions refresh automatically. Saved history and ownership checks load in the background; reopening
+the sidebar shows cached results immediately. Live sessions appear only under Running; resuming history requires
+an omp version supporting `omp session lease` so a running session is not accidentally resumed a second time.
+For an alternate session directory, set `sessions_dir`. Press `r` to refresh on demand.
 
 ## Prompt buffer
 

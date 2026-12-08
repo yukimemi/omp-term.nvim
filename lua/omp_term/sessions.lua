@@ -121,11 +121,57 @@ function M.path_key(path)
   return vim.fn.has("win32") == 1 and normalized:lower() or normalized
 end
 
-local function collect(excluded, checkpoint)
+--- Ask omp about ownership, without taking a lease or reading the transcripts.
+function M.lease(ids, callback)
+  local held, unknown = {}, {}
+  local exe = require("omp_term").exe()
+  local limit = exe:lower():match("%.cmd$") and 7000 or 24000
+  local i = 1
+  local function batch()
+    if i > #ids then
+      return callback(held, unknown)
+    end
+    local args = { exe, "session", "lease", "--json", "--" }
+    local bytes = #exe + 32
+    repeat
+      args[#args + 1] = ids[i]
+      bytes = bytes + #ids[i] + 3
+      i = i + 1
+    until i > #ids or bytes + #ids[i] + 3 > limit
+    local ok = pcall(vim.system, args, { text = true, timeout = 5000 }, function(res)
+      vim.schedule(function()
+        local decoded, data = pcall(vim.json.decode, res.stdout)
+        if
+          res.code ~= 0
+          or not decoded
+          or type(data) ~= "table"
+          or type(data.held) ~= "table"
+          or type(data.unknown) ~= "table"
+        then
+          return callback(nil)
+        end
+        for _, id in ipairs(data.held) do
+          held[id] = true
+        end
+        for _, id in ipairs(data.unknown) do
+          unknown[id] = true
+        end
+        batch()
+      end)
+    end)
+    if not ok then
+      callback(nil)
+    end
+  end
+  batch()
+end
+
+local function collect(excluded, checkpoint, probe)
   local config = require("omp_term").config
   local root = config.sessions_dir and vim.fn.expand(config.sessions_dir) or storage("data")
   root = vim.fn.fnamemodify(root, ":p")
   local candidates = {}
+  local ids = {}
   local function scan(dir, buckets)
     local handle = uv.fs_scandir(dir)
     if not handle then
@@ -142,13 +188,18 @@ local function collect(excluded, checkpoint)
       elseif kind == "file" and name:sub(-6) == ".jsonl" and (not next(excluded) or not excluded[M.path_key(path)]) then
         local stat = uv.fs_stat(path)
         if stat then
-          candidates[#candidates + 1] = { path = path, mtime = stat.mtime, size = stat.size }
+          local id = name:match("^[^_]+_([%w_-]+)%.jsonl$")
+          if id and #id <= 128 then
+            ids[#ids + 1] = id
+          end
+          candidates[#candidates + 1] = { path = path, mtime = stat.mtime, size = stat.size, id = id }
         end
       end
       checkpoint()
     end
   end
   scan(root, true)
+  local held = probe(ids)
   table.sort(candidates, function(a, b)
     if a.mtime.sec ~= b.mtime.sec then
       return a.mtime.sec > b.mtime.sec
@@ -158,36 +209,40 @@ local function collect(excluded, checkpoint)
     end
     return a.path < b.path
   end)
-  local out, reads = {}, {}
+  local out, reads, live = {}, {}, {}
   for _, candidate in ipairs(candidates) do
-    if #out >= config.sessions_limit then
-      break
-    end
-    local cached = cached_reads[candidate.path]
-    local session
-    if
-      cached
-      and cached.size == candidate.size
-      and cached.mtime.sec == candidate.mtime.sec
-      and cached.mtime.nsec == candidate.mtime.nsec
-    then
-      session = cached.session
-    else
-      session = M.read(candidate.path)
-      if session then
-        session.modified = candidate.mtime.sec
-        session.key = M.path_key(candidate.path)
+    local owned = held and candidate.id and held[candidate.id]
+    if owned or #out < config.sessions_limit then
+      local cached = cached_reads[candidate.path]
+      local session
+      if
+        cached
+        and cached.size == candidate.size
+        and cached.mtime.sec == candidate.mtime.sec
+        and cached.mtime.nsec == candidate.mtime.nsec
+      then
+        session = cached.session
+      else
+        session = M.read(candidate.path)
+        if session then
+          session.modified = candidate.mtime.sec
+          session.key = M.path_key(candidate.path)
+        end
       end
-    end
-    if session then
-      candidate.session = session
-      reads[candidate.path] = candidate
-      out[#out + 1] = session
+      if session then
+        candidate.session = session
+        reads[candidate.path] = candidate
+        if held and held[session.id] then
+          live[#live + 1] = session
+        elseif #out < config.sessions_limit then
+          out[#out + 1] = session
+        end
+      end
     end
     checkpoint()
   end
   cached_reads = reads
-  return out
+  return out, held and live or nil, true
 end
 
 --- Scan in short slices so large history directories do not block the editor.
@@ -198,13 +253,17 @@ function M.list(excluded, callback)
       if uv.hrtime() >= deadline then
         coroutine.yield()
       end
+    end, function(ids)
+      return coroutine.yield(ids)
     end)
   end)
-  local function step()
+  local function step(held)
     deadline = uv.hrtime() + 8e6
-    local result = work()
-    if result then
-      callback(result)
+    local result, live, done = work(held)
+    if done then
+      callback(result, live)
+    elseif result then
+      M.lease(result, step)
     else
       vim.defer_fn(step, 1)
     end
