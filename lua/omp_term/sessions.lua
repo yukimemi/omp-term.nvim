@@ -49,6 +49,11 @@ local function title(text)
   return type(text) == "string" and M.label(text) or ""
 end
 
+local function conversation(entry)
+  return type(entry) == "table"
+    and (entry.type == "message" or entry.type == "compaction" or entry.type == "branch_summary")
+end
+
 --- Read only the beginning of a transcript; omp owns all loading and migration on resume.
 function M.read(path)
   local data = prefix(path, HEADER)
@@ -56,14 +61,15 @@ function M.read(path)
     return nil
   end
   local header, name, first
+  local complete, has_messages = #data < HEADER, false
   local offset = 1
-  while true do
+  while offset <= #data do
     local newline = data:find("\n", offset, true)
-    if not newline then
+    if not newline and not complete then
       break
     end
-    local line = data:sub(offset, newline - 1)
-    offset = newline + 1
+    local line = data:sub(offset, newline and newline - 1 or #data)
+    offset = newline and newline + 1 or #data + 1
     if line ~= "" then
       local ok, entry = pcall(vim.json.decode, line)
       if ok and type(entry) == "table" then
@@ -77,43 +83,83 @@ function M.read(path)
           if name == nil then
             name = title(entry.title)
           end
+        elseif not header then
+          return nil
+        elseif conversation(entry) then
+          has_messages = true
           if name ~= "" then
             break
           end
-        elseif not header then
-          return nil
-        elseif entry.type == "message" and type(entry.message) == "table" and entry.message.role == "user" then
-          local content = entry.message.content
-          if type(content) == "string" then
-            first = title(content)
-          elseif type(content) == "table" then
-            for _, block in ipairs(content) do
-              if type(block) == "table" and block.type == "text" then
-                first = title(block.text)
-                if first ~= "" then
-                  break
+          if entry.type == "message" and type(entry.message) == "table" and entry.message.role == "user" then
+            local content = entry.message.content
+            if type(content) == "string" then
+              first = title(content)
+            elseif type(content) == "table" then
+              for _, block in ipairs(content) do
+                if type(block) == "table" and block.type == "text" then
+                  first = title(block.text)
+                  if first ~= "" then
+                    break
+                  end
                 end
               end
             end
-          end
-          if first and first ~= "" then
-            break
+            if first and first ~= "" then
+              break
+            end
           end
         end
       elseif not header then
         return nil
+      else
+        complete = false
       end
     end
   end
   if not header then
     return nil
   end
+  if not has_messages and not complete then
+    has_messages = nil
+  end
   return {
     id = header.id,
     path = path,
     cwd = header.cwd,
     name = name ~= "" and name or (first and first ~= "" and first or "Untitled"),
+    has_messages = has_messages,
+    collab_parent = header.forkTrigger == "collab" and vim.fs.basename(vim.fs.dirname(path)) == "collab" and type(
+      header.parentSession
+    ) == "string" and header.parentSession or nil,
   }
+end
+
+--- A large metadata entry can hide the first message past the title-reading window.
+local function has_conversation(path, checkpoint)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  local complete = true
+  while true do
+    local line, err = file:read("*l")
+    if not line then
+      file:close()
+      if not err and complete then
+        return false
+      end
+      return nil
+    end
+    if line ~= "" then
+      local ok, entry = pcall(vim.json.decode, line)
+      if ok and conversation(entry) then
+        file:close()
+        return true
+      end
+      complete = complete and ok and type(entry) == "table"
+    end
+    checkpoint()
+  end
 end
 
 function M.path_key(path)
@@ -234,8 +280,13 @@ local function collect(excluded, checkpoint, probe)
         reads[candidate.path] = candidate
         if held and held[session.id] then
           live[#live + 1] = session
-        elseif #out < config.sessions_limit then
-          out[#out + 1] = session
+        else
+          if session.has_messages == nil then
+            session.has_messages = has_conversation(candidate.path, checkpoint)
+          end
+          if session.has_messages ~= false and #out < config.sessions_limit then
+            out[#out + 1] = session
+          end
         end
       end
     end
@@ -335,13 +386,20 @@ function M.active(c)
   if not crumb.path then
     return nil
   end
-  -- Transcripts are append-only: once one holds the whole header window, what M.read sees is fixed.
-  local size = (uv.fs_stat(crumb.path) or {}).size or 0
+  -- Normal transcripts append; Collab snapshots can atomically replace the file with a new parent.
+  local info = uv.fs_stat(crumb.path)
+  local size = info and info.size or 0
   local cached = active_reads[crumb.path]
-  if not (cached and (cached.size == size or (cached.size >= HEADER and size >= cached.size))) then
+  if
+    not (
+      cached
+      and info
+      and cached.ino == info.ino
+      and (cached.size == size or (cached.size >= HEADER and size >= cached.size))
+    )
+  then
     local session = M.read(crumb.path)
-    cached = session and { size = size, session = session }
-    active_reads[crumb.path] = cached
+    cached = session and { size = size, ino = info and info.ino, session = session }
   end
   return cached and cached.session or { path = crumb.path, cwd = crumb.cwd, name = "Untitled" }
 end

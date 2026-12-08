@@ -89,6 +89,12 @@ end
 local function running()
   local list, paths, ids = {}, {}, {}
   local shown, matched = {}, {}
+  local by_session, replicas = {}, {}
+  for _, h in ipairs(published_hosts) do
+    if type(h.sessionId) == "string" and h.sessionId ~= "" then
+      by_session[h.sessionId] = by_session[h.sessionId] == nil and h or false
+    end
+  end
   local function add(item)
     local s = item.session
     if s then
@@ -98,6 +104,13 @@ local function running()
       end
     end
     local h = published(item)
+    if not h and s and s.collab_parent then
+      h = by_session[s.collab_parent] or nil
+      if h then
+        item.replica = true
+        replicas[h.instanceId] = true
+      end
+    end
     item.collab = h
     if h then
       matched[h.instanceId] = true
@@ -118,6 +131,39 @@ local function running()
       local ok, session = pcall(sessions.active, { cmd = h.cmd, terminal_id = h.terminal_id })
       add({ key = h.id, host = h, session = ok and session or nil })
     end
+  end
+  -- A Collab replica has its own lease/session id, but represents its published parent's conversation.
+  -- Prefer an existing console, then a detachable replica, over reopening the original host.
+  local preferred = {}
+  local function priority(item)
+    if item.console then
+      return #vim.fn.win_findbuf(item.console.buf) > 0 and 4 or 3
+    end
+    return item.replica and 2 or 1
+  end
+  for _, item in ipairs(list) do
+    local h = item.collab
+    if h and replicas[h.instanceId] then
+      local previous = preferred[h.instanceId]
+      if not previous or priority(item) > priority(previous) then
+        preferred[h.instanceId] = item
+      end
+    end
+  end
+  local count = 0
+  for _, item in ipairs(list) do
+    local winner = item.collab and preferred[item.collab.instanceId]
+    if winner and winner ~= item then
+      if item.session then
+        paths[sessions.path_key(item.session.path)] = winner
+      end
+    else
+      count = count + 1
+      list[count] = item
+    end
+  end
+  for i = #list, count + 1, -1 do
+    list[i] = nil
   end
   for _, h in ipairs(published_hosts) do
     if not matched[h.instanceId] then
