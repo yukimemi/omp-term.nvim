@@ -2,6 +2,7 @@ local M = {}
 local api = vim.api
 local console = require("omp_term.console")
 local sessions = require("omp_term.sessions")
+local attach = require("omp_term.attach")
 local views = {}
 local history = {}
 local leased = {}
@@ -12,7 +13,6 @@ local pending = false
 local active_paths = {}
 local timer_running = false
 local status_pending = false
-local by_pid, by_session = {}, {}
 local published_hosts = {}
 local status_hl = {
   ["input required"] = "DiagnosticWarn",
@@ -28,7 +28,7 @@ local ns = api.nvim_create_namespace("omp_term_sessions")
 local ancestry = {}
 
 local function update_status(res)
-  by_pid, by_session, published_hosts = {}, {}, {}
+  published_hosts = {}
   if res.code ~= 0 then
     return
   end
@@ -36,24 +36,15 @@ local function update_status(res)
   if not ok or type(data) ~= "table" or type(data.hosts) ~= "table" then
     return
   end
-  for _, h in ipairs(data.hosts) do
-    if type(h) == "table" and type(h.instanceId) == "string" and type(h.cwd) == "string" then
-      published_hosts[#published_hosts + 1] = h
-      if type(h.pid) == "number" then
-        by_pid[h.pid] = h
-      end
-      if type(h.sessionId) == "string" and h.sessionId ~= "" then
-        -- A transcript may be open in more than one process. Do not guess which is which.
-        if by_session[h.sessionId] ~= nil then
-          by_session[h.sessionId] = false
-        else
-          by_session[h.sessionId] = type(h.pid) == "number" and h.pid or false
-        end
-      end
+  published_hosts = attach.hosts(data)
+  local pids = {}
+  for _, h in ipairs(published_hosts) do
+    if type(h.pid) == "number" then
+      pids[h.pid] = true
     end
   end
   for pid in pairs(ancestry) do
-    if not by_pid[pid] then
+    if not pids[pid] then
       ancestry[pid] = nil
     end
   end
@@ -64,18 +55,9 @@ local function descendant(pid, root)
   if known and known[root] ~= nil then
     return known[root]
   end
-  local found, seen, cur = false, {}, pid
-  while cur > 0 and not seen[cur] do
-    if cur == root then
-      found = true
-      break
-    end
-    seen[cur] = true
-    local ok, proc = pcall(api.nvim_get_proc, cur)
-    if not ok or type(proc) ~= "table" or type(proc.ppid) ~= "number" then
-      return false
-    end
-    cur = proc.ppid
+  local found = attach.descendant(pid, root)
+  if found == nil then
+    return false
   end
   ancestry[pid] = known or {}
   ancestry[pid][root] = found
@@ -94,15 +76,7 @@ local function published(item)
       pid = result
     end
   end
-  if pid and by_pid[pid] then
-    return by_pid[pid]
-  end
-  -- A wrapper (or an older host) can own the published omp as a descendant.
-  -- A session ID alone cannot distinguish another process using the same transcript.
-  local candidate = item.session and by_session[item.session.id]
-  if pid and candidate and descendant(candidate, pid) then
-    return by_pid[candidate]
-  end
+  return attach.find_host(published_hosts, pid, item.session and item.session.id, descendant)
 end
 
 local function status(h)
@@ -281,7 +255,7 @@ local function refresh(scan, poll)
     end)
     if not ok then
       status_pending = false
-      by_pid, by_session, published_hosts = {}, {}, {}
+      published_hosts = {}
     end
   end
   local changed = false
@@ -360,7 +334,7 @@ local function open_row(view)
     console.reattach(entry.host)
   elseif entry.collab then
     from_sidebar(view)
-    require("omp_term.attach").join(entry.collab)
+    attach.join(entry.collab)
   elseif entry.external then
     vim.notify("omp: session is running in another client; publish it via collab to attach", vim.log.levels.WARN)
   else

@@ -147,8 +147,9 @@ does not load there.
 
 Reattaching replays the output kept by the host, so the console has its scrollback, colors and all of Vim's motions,
 search and yank, like any terminal buffer. The host keeps the last 4 MiB of output (and the terminal modes set before
-it), which replays in well under a second. A session is shown in one editor at a time. Sessions started by an older
-version cannot be reattached; exit them first.
+it), which replays in well under a second. Only one editor can attach to the terminal at a time. Older hosts
+without terminal replay support can still be joined through Collab from `:OmpSessions` or `:OmpReattach` if
+they publish their session. This does not restart omp, but uses a Collab guest instead of the original terminal.
 
 `:OmpHistory` opens a separate, read-only plain-text snapshot of the console's scrollback (Neovim's `scrollback`
 option), handy to read or search it without moving the live console. Close it with `q` (when `keymaps` is enabled).

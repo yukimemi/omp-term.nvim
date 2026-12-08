@@ -28,6 +28,70 @@ local function decode(res)
   return data
 end
 
+function M.hosts(data)
+  local hosts = {}
+  if type(data) == "table" and type(data.hosts) == "table" then
+    for _, h in ipairs(data.hosts) do
+      if type(h) == "table" and type(h.instanceId) == "string" and type(h.cwd) == "string" then
+        hosts[#hosts + 1] = h
+      end
+    end
+  end
+  return hosts
+end
+
+function M.descendant(pid, root)
+  local seen = {}
+  while pid > 0 and not seen[pid] do
+    if pid == root then
+      return true
+    end
+    seen[pid] = true
+    local ok, proc = pcall(vim.api.nvim_get_proc, pid)
+    if not ok or type(proc) ~= "table" or type(proc.ppid) ~= "number" then
+      return nil
+    end
+    pid = proc.ppid
+  end
+  return false
+end
+
+--- A wrapper or legacy Neovim host may own omp as a descendant. A session ID alone is not a process identity.
+function M.find_host(hosts, pid, session_id, descendant)
+  if not pid then
+    return nil
+  end
+  local exact, candidate
+  for _, h in ipairs(hosts) do
+    if h.pid == pid then
+      if exact then
+        return nil
+      end
+      exact = h
+    end
+    if type(session_id) == "string" and session_id ~= "" and h.sessionId == session_id then
+      candidate = candidate == nil and h or false
+    end
+  end
+  if exact then
+    return exact
+  end
+  if type(session_id) ~= "string" or session_id == "" then
+    for _, h in ipairs(hosts) do
+      if type(h.pid) == "number" and (descendant or M.descendant)(h.pid, pid) then
+        if candidate then
+          return nil
+        end
+        candidate = h
+      end
+    end
+    return candidate
+  end
+  if candidate and type(candidate.pid) == "number" and (descendant or M.descendant)(candidate.pid, pid) then
+    return candidate
+  end
+end
+
 ---@param h table
 ---@return string
 local function format(h)
@@ -52,6 +116,30 @@ function M.join(h)
   end)
 end
 
+--- Older persistent hosts cannot relay terminal output. Join the same running process through Collab instead.
+function M.join_host(host)
+  local exe = require("omp_term").exe()
+  run({ exe, "collab", "list", "--json" }, function(res)
+    local data = decode(res)
+    if not data then
+      return
+    end
+    local ok, session = pcall(require("omp_term.sessions").active, {
+      cmd = host.cmd,
+      terminal_id = host.terminal_id,
+    })
+    local h = M.find_host(M.hosts(data), host.omp_pid or host.pid, ok and session and session.id)
+    if h then
+      M.join(h)
+    else
+      vim.notify(
+        "omp: this host uses an older terminal protocol and no matching Collab session is published",
+        vim.log.levels.WARN
+      )
+    end
+  end)
+end
+
 --- Pick a live omp session from `omp collab list` and join it in a console.
 function M.attach()
   local exe = require("omp_term").exe()
@@ -60,7 +148,7 @@ function M.attach()
     if not data then
       return
     end
-    local hosts = data.hosts or {}
+    local hosts = M.hosts(data)
     if #hosts == 0 then
       return vim.notify(
         "omp: no sessions are published. Run /collab in omp, or `omp config set collab.autoStart control`.",
