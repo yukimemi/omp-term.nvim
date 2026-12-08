@@ -383,7 +383,12 @@ local function open_row(view)
       view.opening = true
       sessions.lease({ s.id }, function(held, unknown)
         view.opening = false
-        if views[view.tab] ~= view or api.nvim_get_current_tabpage() ~= view.tab then
+        if
+          views[view.tab] ~= view
+          or api.nvim_get_current_tabpage() ~= view.tab
+          or not api.nvim_win_is_valid(view.win)
+          or api.nvim_win_get_buf(view.win) ~= view.buf
+        then
           return
         end
         if not held or held[s.id] or unknown[s.id] then
