@@ -308,9 +308,7 @@ local function refresh(scan, poll)
       last_scan = vim.uv.now()
       sessions.list(paths, function(result, live)
         history = result
-        if live then
-          leased = live
-        end
+        leased = live or {}
         history_ready = true
         scanning = false
         local rescan = pending
