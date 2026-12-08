@@ -76,6 +76,17 @@ function M.find_host(hosts, pid, session_id, descendant)
   if exact then
     return exact
   end
+  if type(session_id) ~= "string" or session_id == "" then
+    for _, h in ipairs(hosts) do
+      if type(h.pid) == "number" and (descendant or M.descendant)(h.pid, pid) then
+        if candidate then
+          return nil
+        end
+        candidate = h
+      end
+    end
+    return candidate
+  end
   if candidate and type(candidate.pid) == "number" and (descendant or M.descendant)(candidate.pid, pid) then
     return candidate
   end
