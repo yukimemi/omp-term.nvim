@@ -5,6 +5,9 @@
 local spec = vim.json.decode(vim.env.OMP_TERM_HOST)
 local api, fn = vim.api, vim.fn
 
+-- The headless host does not load the user's UI settings.
+vim.o.termguicolors = true
+
 -- Replaying costs about 0.1 s per MiB in the console, so older output is dropped past this size.
 local LOG_LIMIT = 4 * 1024 * 1024
 -- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).

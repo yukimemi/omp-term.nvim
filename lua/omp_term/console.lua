@@ -475,6 +475,7 @@ function M.reattach(host)
         rpc,
         "nvim_exec_lua",
         [[
+        vim.o.termguicolors = true
         if type(_G.omp_term_attach) ~= "function" then
           return { legacy = true }
         end
