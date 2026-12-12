@@ -3,9 +3,9 @@ local eq = test.expect.equality
 local api, uv = vim.api, vim.uv
 local omp = require("omp_term")
 local original_config = vim.deepcopy(omp.config)
-local hrtime, new_timer, system, defer, open, notify =
-  uv.hrtime, uv.new_timer, vim.system, vim.defer_fn, io.open, vim.notify
+local notify = vim.notify
 local host = package.loaded["omp_term.host"]
+local mock_io
 local clock, extra_ns, timers, slices, collab, leases, attempts, fail_spawn, root
 local ok = { code = 0, stdout = '{"hosts":[]}' }
 local lease_ok = { code = 0, stdout = '{"held":[],"unknown":[]}' }
@@ -76,10 +76,20 @@ local T = test.new_set({
       vim.fn.mkdir(root, "p")
       omp.config = vim.deepcopy(original_config)
       omp.setup({ exe = "test-omp.cmd", sessions_dir = root })
-      uv.hrtime = function()
+      -- Keep the fake timers out of Neovim's event loop and the test runner.
+      local mock_uv = setmetatable({}, { __index = uv })
+      local mock_vim = setmetatable({ uv = mock_uv }, { __index = vim })
+      mock_io = setmetatable({}, { __index = io })
+      local env = setmetatable({ vim = mock_vim, io = mock_io }, { __index = _G })
+      for _, module in ipairs({ "sidebar", "sessions" }) do
+        package.preload["omp_term." .. module] = function()
+          return setfenv(assert(loadfile("lua/omp_term/" .. module .. ".lua")), env)()
+        end
+      end
+      mock_uv.hrtime = function()
         return clock * 1e6 + extra_ns
       end
-      uv.new_timer = function()
+      mock_uv.new_timer = function()
         local timer = {
           start = function(self, delay, repeat_ms, callback)
             eq(repeat_ms, 0)
@@ -92,10 +102,10 @@ local T = test.new_set({
         timers[#timers + 1] = timer
         return timer
       end
-      vim.defer_fn = function(callback, delay)
+      mock_vim.defer_fn = function(callback, delay)
         slices[#slices + 1] = { due = clock + delay, callback = callback }
       end
-      vim.system = function(argv, opts, callback)
+      mock_vim.system = function(argv, opts, callback)
         if argv[2] == "collab" then
           eq({ argv[3], argv[4], opts.timeout }, { "list", "--json", 5000 })
           attempts = attempts + 1
@@ -121,12 +131,13 @@ local T = test.new_set({
     post_case = function()
       vim.cmd("silent! tabonly! | silent! only! | enew!")
       flush()
-      package.loaded["omp_term.sidebar"] = nil
-      package.loaded["omp_term.sessions"] = nil
+      for _, module in ipairs({ "sidebar", "sessions" }) do
+        local name = "omp_term." .. module
+        package.loaded[name], package.preload[name] = nil, nil
+      end
       package.loaded["omp_term.focus"] = nil
       package.loaded["omp_term.host"] = host
-      uv.hrtime, uv.new_timer, vim.system, vim.defer_fn, io.open, vim.notify =
-        hrtime, new_timer, system, defer, open, notify
+      vim.notify = notify
       vim.fn.delete(root, "rf")
     end,
   },
@@ -345,8 +356,8 @@ end
 T["closes a transcript when a yielded scan loses its visible sidebar"] = function()
   transcript("large", "Large transcript", { string.rep("x", 40000), '{"type":"message"}' })
   local opened, closed, reads = 0, 0, 0
-  io.open = function(path, mode)
-    local file = assert(open(path, mode))
+  mock_io.open = function(path, mode)
+    local file = assert(io.open(path, mode))
     opened = opened + 1
     return {
       read = function(_, size)
