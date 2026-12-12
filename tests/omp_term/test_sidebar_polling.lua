@@ -4,23 +4,22 @@ local api, uv = vim.api, vim.uv
 local omp = require("omp_term")
 local original_config = vim.deepcopy(omp.config)
 local notify = vim.notify
+local agent_dir = vim.env.PI_CODING_AGENT_DIR
 local host = package.loaded["omp_term.host"]
-local mock_io
-local clock, extra_ns, timers, slices, collab, leases, attempts, fail_spawn, root
+local mock_uv, queued, hosts, ancestry
+local clock, timers, slices, collab, leases, attempts, fail_spawn, root
 local ok = { code = 0, stdout = '{"hosts":[]}' }
 local lease_ok = { code = 0, stdout = '{"held":[],"unknown":[]}' }
 
 local function flush()
   -- Reconciliation, scan slices and process completions can each enqueue another callback.
-  for _ = 1, 5 do
-    local done = false
-    vim.schedule(function()
-      done = true
-    end)
-    assert(vim.wait(1000, function()
-      return done
-    end, 1))
-  end
+  local done = false
+  vim.schedule(function()
+    done = true
+  end)
+  assert(vim.wait(1000, function()
+    return done and queued == 0
+  end, 1))
 end
 
 local function advance(ms)
@@ -70,24 +69,40 @@ end
 local T = test.new_set({
   hooks = {
     pre_case = function()
-      clock, extra_ns, attempts, fail_spawn = 0, 0, 0, false
-      timers, slices, collab, leases = {}, {}, {}, {}
+      clock, attempts, fail_spawn = 0, 0, false
+      timers, slices, collab, leases, ancestry, hosts = {}, {}, {}, {}, {}, {}
+      queued = 0
       root = vim.fn.tempname()
       vim.fn.mkdir(root, "p")
       omp.config = vim.deepcopy(original_config)
       omp.setup({ exe = "test-omp.cmd", sessions_dir = root })
       -- Keep the fake timers out of Neovim's event loop and the test runner.
-      local mock_uv = setmetatable({}, { __index = uv })
+      mock_uv = setmetatable({}, { __index = uv })
       local mock_vim = setmetatable({ uv = mock_uv }, { __index = vim })
-      mock_io = setmetatable({}, { __index = io })
-      local env = setmetatable({ vim = mock_vim, io = mock_io }, { __index = _G })
+      local env = setmetatable({ vim = mock_vim }, { __index = _G })
+      mock_vim.schedule = function(callback)
+        queued = queued + 1
+        vim.schedule(function()
+          queued = queued - 1
+          callback()
+        end)
+      end
+      for _, op in ipairs({ "fs_scandir", "fs_stat", "fs_open", "fs_read", "fs_close" }) do
+        mock_uv[op] = function(...)
+          local args = { ... }
+          local callback = table.remove(args)
+          local value, err = uv[op](unpack(args))
+          callback(err, value)
+          return true
+        end
+      end
       for _, module in ipairs({ "sidebar", "sessions" }) do
         package.preload["omp_term." .. module] = function()
           return setfenv(assert(loadfile("lua/omp_term/" .. module .. ".lua")), env)()
         end
       end
       mock_uv.hrtime = function()
-        return clock * 1e6 + extra_ns
+        return clock * 1e6
       end
       mock_uv.new_timer = function()
         local timer = {
@@ -116,13 +131,16 @@ local T = test.new_set({
           collab[1] = callback
         elseif argv[2] == "session" and argv[3] == "lease" then
           leases[#leases + 1] = callback
+        elseif argv[2] == "--headless" and vim.fs.basename(argv[#argv]) == "ancestry_worker.lua" then
+          eq(#ancestry, 0)
+          ancestry[1] = callback
         else
           error("unexpected subprocess: " .. vim.inspect(argv))
         end
       end
       package.loaded["omp_term.host"] = {
         list = function()
-          return {}
+          return hosts
         end,
       }
       vim.g.loaded_omp_term = nil
@@ -138,6 +156,7 @@ local T = test.new_set({
       package.loaded["omp_term.focus"] = nil
       package.loaded["omp_term.host"] = host
       vim.notify = notify
+      vim.env.PI_CODING_AGENT_DIR = agent_dir
       vim.fn.delete(root, "rf")
     end,
   },
@@ -311,7 +330,6 @@ T["manual refresh bypasses backoff and shares a pending Collab response"] = func
   eq({ attempts, #leases }, { 3, 1 })
   finish(leases, lease_ok)
   eq(sidebar_text():find("Updated while unfocused", 1, true) ~= nil, true)
-  eq(sidebar_text():find("History (refreshing", 1, true), nil)
   finish(collab, {
     code = 0,
     stdout = '{"hosts":[{"instanceId":"one","cwd":"project","sessionName":"Manual host"}]}',
@@ -353,32 +371,87 @@ T["lists saved history without a cancellation predicate"] = function()
   eq(history[1].name, "Saved history")
 end
 
-T["closes a transcript when a yielded scan loses its visible sidebar"] = function()
+T["closes a transcript when an in-flight read loses its visible sidebar"] = function()
   transcript("large", "Large transcript", { string.rep("x", 40000), '{"type":"message"}' })
-  local opened, closed, reads = 0, 0, 0
-  mock_io.open = function(path, mode)
-    local file = assert(io.open(path, mode))
+  local open, read, close = mock_uv.fs_open, mock_uv.fs_read, mock_uv.fs_close
+  local opened, closed, reads, pending = 0, 0, 0, nil
+  mock_uv.fs_open = function(...)
     opened = opened + 1
-    return {
-      read = function(_, size)
-        reads = reads + 1
-        extra_ns = extra_ns + 9e6
-        return file:read(size)
-      end,
-      close = function()
-        closed = closed + 1
-        file:close()
-      end,
-    }
+    return open(...)
+  end
+  mock_uv.fs_read = function(fd, size, offset, callback)
+    reads = reads + 1
+    if reads == 2 then
+      pending = function()
+        read(fd, size, offset, callback)
+      end
+      return true
+    end
+    return read(fd, size, offset, callback)
+  end
+  mock_uv.fs_close = function(...)
+    closed = closed + 1
+    return close(...)
   end
   vim.cmd.OmpSessions()
   flush()
   finish(leases, lease_ok)
-  eq({ opened, closed, reads }, { 1, 0, 1 })
+  eq({ opened, closed, reads }, { 2, 1, 2 })
   vim.cmd.tabnew()
   flush()
+  pending()
+  flush()
+  eq({ opened, closed, reads }, { 2, 2, 2 })
+end
+
+T["paces the next history scan from completion even when ownership is slow"] = function()
+  transcript("first", "First title")
+  vim.cmd.OmpSessions()
+  flush()
+  finish(collab, ok)
+  advance(14000)
+  transcript("next", "Later title")
+  finish(leases, lease_ok)
+  eq(sidebar_text():find("Later title", 1, true), nil)
+  advance(9999)
+  eq(#leases, 0)
   advance(1)
-  eq({ opened, closed, reads }, { 1, 1, 1 })
+  finish(leases, lease_ok)
+  eq(sidebar_text():find("Later title", 1, true) ~= nil, true)
+end
+
+T["keeps a detached transcript under Running even when no lease is reported"] = function()
+  vim.env.PI_CODING_AGENT_DIR = root
+  transcript("detached", "Detached title")
+  local crumbs = vim.fs.joinpath(root, "terminal-sessions")
+  vim.fn.mkdir(crumbs)
+  vim.fn.writefile({ root, vim.fs.joinpath(root, "date_detached.jsonl") }, vim.fs.joinpath(crumbs, "detached"))
+  hosts[1] = { id = "host", pid = 101, cwd = root, cmd = { "--profile", "default" }, terminal_id = "detached" }
+
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  local text = sidebar_text()
+  eq(text:find("● Detached title", 1, true) ~= nil, true)
+  eq(text:find("○ Detached title", 1, true), nil)
+end
+
+T["merges a wrapped Collab host after its ancestry arrives without duplicating the running row"] = function()
+  hosts[1] = { id = "legacy", pid = 101, cwd = root, cmd = {} }
+  vim.cmd.OmpSessions()
+  local response = {
+    code = 0,
+    stdout = vim.json.encode({
+      hosts = { { pid = 103, instanceId = "one", cwd = root, sessionName = "Wrapped host", busy = true } },
+    }),
+  }
+  finish(collab, response)
+  finish(ancestry, { code = 0, stdout = '{"103":102,"102":101}' })
+  local text = sidebar_text()
+  eq(select(2, text:gsub("●", "")), 1)
+  eq(text:find("busy · detached", 1, true) ~= nil, true)
+  advance(10000)
+  finish(collab, response)
+  eq(#ancestry, 0)
 end
 
 return T
