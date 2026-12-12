@@ -135,17 +135,12 @@ function M.read(path)
 end
 
 --- Scan beyond the title window without reading or decoding an unbounded JSONL entry.
-local function has_conversation(path, checkpoint)
-  local file = io.open(path, "rb")
-  if not file then
-    return nil
-  end
+local function read_conversation(file, checkpoint)
   local complete = true
   local pending = ""
   while true do
     local chunk, err = file:read(HEADER)
     if not chunk then
-      file:close()
       if err then
         return nil
       end
@@ -176,7 +171,6 @@ local function has_conversation(path, checkpoint)
         if pending and pending ~= "" then
           local ok, entry = pcall(vim.json.decode, pending)
           if ok and conversation(entry) then
-            file:close()
             return true
           end
           complete = complete and ok and type(entry) == "table"
@@ -189,18 +183,34 @@ local function has_conversation(path, checkpoint)
   end
 end
 
+local function has_conversation(path, checkpoint)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  local ok, result = pcall(read_conversation, file, checkpoint)
+  file:close()
+  if not ok then
+    error(result, 0)
+  end
+  return result
+end
+
 function M.path_key(path)
   local normalized = vim.fs.normalize(path)
   return vim.fn.has("win32") == 1 and normalized:lower() or normalized
 end
 
 --- Ask omp about ownership, without taking a lease or reading the transcripts.
-function M.lease(ids, callback)
+function M.lease(ids, callback, allowed)
   local held, unknown = {}, {}
   local exe = require("omp_term").exe()
   local limit = exe:lower():match("%.cmd$") and 7000 or 24000
   local i = 1
   local function batch()
+    if allowed and not allowed() then
+      return callback(nil)
+    end
     if i > #ids then
       return callback(held, unknown)
     end
@@ -213,6 +223,9 @@ function M.lease(ids, callback)
     until i > #ids or bytes + #ids[i] + 3 > limit
     local ok = pcall(vim.system, args, { text = true, timeout = 5000 }, function(res)
       vim.schedule(function()
+        if allowed and not allowed() then
+          return callback(nil)
+        end
         local decoded, data = pcall(vim.json.decode, res.stdout)
         if
           res.code ~= 0
@@ -309,7 +322,12 @@ local function collect(excluded, checkpoint, probe)
           live[#live + 1] = session
         else
           if session.has_messages == nil then
-            session.has_messages = has_conversation(candidate.path, checkpoint)
+            local found = has_conversation(candidate.path, checkpoint)
+            if found ~= nil then
+              -- A cancelled scan must not mutate an entry in the previous cache.
+              session = vim.tbl_extend("force", session, { has_messages = found })
+              candidate.session = session
+            end
           end
           if session.has_messages ~= false and #out < config.sessions_limit then
             out[#out + 1] = session
@@ -320,28 +338,47 @@ local function collect(excluded, checkpoint, probe)
     checkpoint()
   end
   cached_reads = reads
-  return out, held and live or nil, true
+  return out, held and live or nil
 end
 
---- Scan in short slices so large history directories do not block the editor.
-function M.list(excluded, callback)
+local ABORT = {}
+
+--- Scan in short slices; a nil result means cancellation, not an empty history.
+---@param allowed (fun(): boolean)? checked when work starts or resumes
+function M.list(excluded, callback, allowed)
   local deadline
+  local function check()
+    if allowed and not allowed() then
+      error(ABORT, 0)
+    end
+  end
   local work = coroutine.wrap(function()
-    return collect(excluded, function()
+    check()
+    local result, live = collect(excluded, function()
       if uv.hrtime() >= deadline then
         coroutine.yield()
+        check()
       end
     end, function(ids)
-      return coroutine.yield(ids)
+      local held = coroutine.yield(ids)
+      check()
+      return held
     end)
+    return result, live, true
   end)
   local function step(held)
     deadline = uv.hrtime() + 8e6
-    local result, live, done = work(held)
+    local ok, result, live, done = pcall(work, held)
+    if not ok then
+      if result ~= ABORT then
+        error(result, 0)
+      end
+      return callback(nil)
+    end
     if done then
       callback(result, live)
     elseif result then
-      M.lease(result, step)
+      M.lease(result, step, allowed)
     else
       vim.defer_fn(step, 1)
     end

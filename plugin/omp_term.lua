@@ -8,6 +8,8 @@ if vim.fn.has("nvim-0.11") == 0 then
   return
 end
 
+require("omp_term.focus")
+
 local flags_by_exe = {}
 
 local function complete_flags(arglead)
