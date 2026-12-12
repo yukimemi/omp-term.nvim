@@ -9,7 +9,7 @@ local M = {}
 ---@field started_sec integer
 ---@field started_usec integer
 ---@field prompt_buf integer?
----@field prompt_win integer?
+---@field prompt_lock_win integer? window locked to the prompt with 'winfixbuf'
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
 ---@field feed fun(data: string)? render host output without forwarding terminal replies
@@ -55,10 +55,7 @@ end
 ---@param c OmpConsole
 ---@return integer?
 function M.prompt_win(c)
-  local win = c.prompt_win
-  if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == c.prompt_buf then
-    return win
-  end
+  return c.prompt_buf and vim.fn.win_findbuf(c.prompt_buf)[1]
 end
 
 local function close_orphan_prompt(c)
@@ -173,12 +170,14 @@ local function ensure_autocmds()
     group = augroup,
     callback = function()
       for _, c in pairs(consoles) do
-        local pw = c.prompt_win
-        if pw and not M.prompt_win(c) then
-          if vim.api.nvim_win_is_valid(pw) then
+        local pw = c.prompt_lock_win
+        if pw then
+          if not vim.api.nvim_win_is_valid(pw) then
+            c.prompt_lock_win = nil
+          elseif vim.api.nvim_win_get_buf(pw) ~= c.prompt_buf then
             vim.wo[pw].winfixbuf = false
+            c.prompt_lock_win = nil
           end
-          c.prompt_win = nil
         end
       end
     end,

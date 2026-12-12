@@ -106,15 +106,12 @@ function M.open(c, opts)
       win = cw,
       height = require("omp_term").config.prompt_height,
     })
-    console.follow(c)
     vim.wo[pw].winfixheight = true
-    vim.wo[pw].winfixbuf = true
     vim.wo[pw].wrap = true
     vim.wo[pw].linebreak = true
     vim.wo[pw].number = false
     vim.wo[pw].relativenumber = false
     vim.wo[pw].signcolumn = "no"
-    c.prompt_win = pw
     vim.api.nvim_create_autocmd("WinClosed", {
       pattern = tostring(pw),
       once = true,
@@ -126,9 +123,13 @@ function M.open(c, opts)
     })
   else
     vim.api.nvim_set_current_win(pw)
-    -- Coming back from the console's Normal mode leaves its cursor mid-scrollback, where it stops tailing output.
-    console.follow(c)
   end
+  if c.prompt_lock_win ~= pw then
+    vim.wo[pw].winfixbuf = true
+    c.prompt_lock_win = pw
+  end
+  -- Coming back from the console's Normal mode leaves its cursor mid-scrollback, where it stops tailing output.
+  console.follow(c)
   if opts.startinsert ~= false then
     vim.cmd("startinsert!")
   end
