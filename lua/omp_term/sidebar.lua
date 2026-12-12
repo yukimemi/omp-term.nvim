@@ -13,6 +13,8 @@ local SLOW_POLL = 2000
 local history_due, poll_due = 0, 0
 local scanning, manual_view
 local active_paths = {}
+local local_sessions = {}
+local local_dirty, local_pending = true, false
 local active, generation = nil, 0
 local timer, armed
 local queued, queued_draw_view = false, nil
@@ -32,9 +34,12 @@ local ns = api.nvim_create_namespace("omp_term_sessions")
 -- pid -> whether the first descends from the second. Kept only for pids omp still publishes, so a pid reused after
 -- its process ended starts over.
 local ancestry = {}
+local parents, requested_pids, missing_parents = {}, {}, {}
+local ancestry_pending
 
 local function update_status(res)
   published_hosts = {}
+  parents, requested_pids = {}, {}
   if res.code ~= 0 then
     return false
   end
@@ -62,13 +67,20 @@ local function descendant(pid, root)
   if known and known[root] ~= nil then
     return known[root]
   end
-  local found = attach.descendant(pid, root)
-  if found == nil then
-    return false
+  local cur, seen = pid, {}
+  while cur > 0 and cur ~= root and not seen[cur] do
+    seen[cur] = true
+    cur = parents[tostring(cur)]
+    if not cur then
+      if not requested_pids[pid] then
+        missing_parents[pid] = true
+      end
+      return false
+    end
   end
   ancestry[pid] = known or {}
-  ancestry[pid][root] = found
-  return found
+  ancestry[pid][root] = cur == root
+  return cur == root
 end
 
 local function published(item)
@@ -92,10 +104,26 @@ local function status(h)
     or "unknown"
 end
 
+local function local_items()
+  local items, shown = {}, {}
+  for _, c in ipairs(console.list()) do
+    if c.host then
+      shown[c.host.id] = true
+    end
+    items[#items + 1] = { key = c.buf, console = c }
+  end
+  for _, h in ipairs(require("omp_term.host").list()) do
+    if not shown[h.id] then
+      items[#items + 1] = { key = h.id, host = h }
+    end
+  end
+  return items
+end
+
 --- Prefer the local console/host for a published process; never match processes by title.
-local function running()
+local function running(items)
   local list, paths, ids = {}, {}, {}
-  local shown, matched = {}, {}
+  local matched = {}
   local by_session, replicas = {}, {}
   for _, h in ipairs(published_hosts) do
     if type(h.sessionId) == "string" and h.sessionId ~= "" then
@@ -127,17 +155,9 @@ local function running()
     end
     list[#list + 1] = item
   end
-  for _, c in ipairs(console.list()) do
-    if c.host then
-      shown[c.host.id] = true
-    end
-    add({ key = c.buf, console = c, session = sessions.active(c) })
-  end
-  for _, h in ipairs(require("omp_term.host").list()) do
-    if not shown[h.id] then
-      local ok, session = pcall(sessions.active, { cmd = h.cmd, terminal_id = h.terminal_id })
-      add({ key = h.id, host = h, session = ok and session or nil })
-    end
+  for _, item in ipairs(items) do
+    item.session = local_sessions[item.key]
+    add(item)
   end
   -- A Collab replica has its own lease/session id, but represents its published parent's conversation.
   -- Prefer an existing console, then a detachable replica, over reopening the original host.
@@ -237,7 +257,7 @@ local function render(view, list, paths, ids)
     lines[#lines + 1] = "  (none)"
   end
   lines[#lines + 1] = ""
-  heading(scanning and "History (refreshing…)" or "History")
+  heading("History")
   local count = 0
   for _, s in ipairs(history) do
     if not paths[s.key] and not ids[s.id] then
@@ -329,6 +349,64 @@ local function request_reconcile(draw_view)
   end
 end
 
+local function resolve_ancestry(view)
+  if ancestry_pending or not next(missing_parents) then
+    return
+  end
+  local hosts = published_hosts
+  local wanted = vim.tbl_keys(missing_parents)
+  for _, pid in ipairs(wanted) do
+    requested_pids[pid] = true
+  end
+  ancestry_pending = true
+  local worker = api.nvim_get_runtime_file("lua/omp_term/ancestry_worker.lua", false)[1]
+  local ok = pcall(
+    vim.system,
+    { vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "-l", worker },
+    { text = true, stdin = vim.json.encode(wanted), timeout = 10000 },
+    function(res)
+      vim.schedule(function()
+        ancestry_pending = false
+        if res.code == 0 and published_hosts == hosts then
+          local decoded, result = pcall(vim.json.decode, res.stdout)
+          if decoded and type(result) == "table" then
+            for pid, parent in pairs(result) do
+              parents[pid] = parent
+            end
+          end
+        end
+        redraw = true
+        request_reconcile(view)
+      end)
+    end
+  )
+  if not ok then
+    ancestry_pending = false
+  end
+end
+
+local function resolve_local(view, items, manual)
+  local_dirty = false
+  if #items == 0 then
+    local_sessions = {}
+    return
+  end
+  local epoch = generation
+  local_pending = true
+  sessions.resolve_active(items, function(result)
+    local_pending = false
+    if result then
+      local_sessions = result
+    else
+      local_dirty = true
+    end
+    redraw = true
+    request_reconcile(manual and result and view or nil)
+  end, function()
+    return visible() == view and (manual or (focus.focused and generation == epoch))
+  end)
+end
+
 local function arm(due)
   if armed and armed.due == due then
     return
@@ -361,7 +439,7 @@ local function poll()
     local ok = update_status(res)
     backoff = ok and finished - started < SLOW_POLL and 1 or math.min(backoff * 2, 8)
     poll_due = finished + omp.config.sessions_poll_interval * backoff
-    redraw = true
+    local_dirty, redraw = true, true
     request_reconcile(manual_poll_view)
     manual_poll_view = nil
   end
@@ -390,15 +468,19 @@ local function paths_changed(paths)
   return false
 end
 
-local function scan(view, paths, manual, time)
+local function scan(view, paths, manual)
   local epoch = generation
   scanning = true
-  history_due = time + HISTORY_INTERVAL
+  history_due = now() + HISTORY_INTERVAL
   sessions.list(paths, function(result, live)
     scanning = false
     if result then
       history = result
       leased = live or {}
+      if history_due ~= 0 then
+        history_due = now() + HISTORY_INTERVAL
+      end
+      local_dirty = true
     else
       history_due = 0
     end
@@ -429,16 +511,24 @@ reconcile = function(draw_view)
   if not status_pending and active and poll_due <= time then
     poll()
   end
-  local scan_due = not scanning and (manual or (active and history_due <= time))
+  local scan_due = not scanning and not local_pending and (manual or (active and history_due <= time))
   if redraw or scan_due then
-    local list, paths, ids = running()
+    local items = local_items()
+    if local_dirty and not local_pending and (active or manual) then
+      resolve_local(view, items, manual)
+    end
+    missing_parents = {}
+    local list, paths, ids = running(items)
+    if active or manual then
+      resolve_ancestry(manual and view or nil)
+    end
     if paths_changed(paths) then
       history_due = 0
     end
     active_paths = paths
-    if not scanning and (manual or (active and history_due <= time)) then
+    if not scanning and not local_pending and (manual or (active and history_due <= time)) then
       manual_view = nil
-      scan(view, paths, manual, time)
+      scan(view, paths, manual)
     end
     render(view, list, paths, ids)
     redraw = false
@@ -446,7 +536,7 @@ reconcile = function(draw_view)
 
   if active then
     local due = not status_pending and poll_due or nil
-    if not scanning then
+    if not scanning and not local_pending then
       due = due and math.min(due, history_due) or history_due
     end
     arm(due)
@@ -463,7 +553,7 @@ local function manual_refresh(view)
     poll()
   end
   manual_view = view
-  redraw = true
+  local_dirty, redraw = true, true
   reconcile()
 end
 
@@ -532,7 +622,7 @@ local function open_row(view)
     vim.notify("omp: session is running in another client; publish it via collab to attach", vim.log.levels.WARN)
   else
     local s = entry.session
-    local _, paths, ids = running()
+    local _, paths, ids = running(local_items())
     local item = paths[sessions.path_key(s.path)]
     if item and item.console then
       from_sidebar(view)
@@ -624,13 +714,13 @@ function M.toggle()
     manual_refresh(view)
   end, "refresh sessions")
   map("q", M.toggle, "close sessions")
-  redraw = true
+  local_dirty, redraw = true, true
   reconcile(view)
 end
 
 function M.changed()
   history_due = 0
-  redraw = true
+  local_dirty, redraw = true, true
   if next(views) then
     request_reconcile()
   end

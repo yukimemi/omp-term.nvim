@@ -97,8 +97,9 @@ cannot be discovered this way.
 | `r` | Refresh the list |
 | `q` | Close the sidebar without stopping any console |
 
-Saved history and ownership checks refresh independently every 10 seconds. Automatic refresh pauses when the sidebar
-is hidden or Neovim loses focus. Reopening shows cached results immediately, and only overdue work resumes.
+Saved history and ownership checks refresh independently. The next check starts 10 seconds after the previous one
+finishes. Automatic refresh pauses when the sidebar is hidden or Neovim loses focus. Reopening shows cached results
+immediately, and only overdue work resumes.
 Live sessions appear only under Running; resuming history requires an omp version supporting `omp session lease`
 so a running session is not accidentally resumed a second time. For an alternate session directory, set `sessions_dir`.
 Press `r` to refresh history and poll Collab on demand without waiting for the interval or backoff. If a Collab poll

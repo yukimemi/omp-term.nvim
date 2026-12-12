@@ -1,9 +1,8 @@
 local M = {}
 local uv = vim.uv
 local cached_reads = {}
--- The sidebar asks for the active session every refresh. Opening a transcript omp just appended to can take
--- hundreds of milliseconds on Windows, so reads are reused while the bytes they looked at cannot have changed.
 local HEADER = 32768
+-- Reuse active prefixes while the bytes read cannot have changed.
 local active_reads, crumbs = {}, {}
 
 local function storage(kind, profile)
@@ -31,13 +30,70 @@ local function storage(kind, profile)
   return vim.fs.joinpath(root, "agent", kind == "data" and "sessions" or "terminal-sessions")
 end
 
-local function prefix(path, length)
-  local fd = uv.fs_open(path, "r", 438)
+local function sync(op, ...)
+  return op(...)
+end
+
+local function async(op, ...)
+  local args = { ... }
+  return coroutine.yield(function(resume)
+    args[#args + 1] = function(err, value)
+      vim.schedule(function()
+        resume(value, err)
+      end)
+    end
+    local req, err = op(unpack(args))
+    if not req then
+      resume(nil, err)
+    end
+  end)
+end
+
+local ABORT = {}
+
+local function run(task, callback, allowed)
+  local deadline
+  local function check()
+    if allowed and not allowed() then
+      error(ABORT, 0)
+    end
+  end
+  local work = coroutine.wrap(function()
+    check()
+    return task(function()
+      check()
+      if uv.hrtime() >= deadline then
+        coroutine.yield(function(resume)
+          vim.defer_fn(resume, 1)
+        end)
+        check()
+      end
+    end)
+  end)
+  local function step(...)
+    deadline = uv.hrtime() + 8e6
+    local ok, next_step, result, live = pcall(work, ...)
+    if not ok then
+      if next_step ~= ABORT then
+        error(next_step, 0)
+      end
+      callback(nil)
+    elseif next_step then
+      next_step(step)
+    else
+      callback(result, live)
+    end
+  end
+  vim.schedule(step)
+end
+
+local function prefix(path, fs)
+  local fd = fs(uv.fs_open, path, "r", 438)
   if not fd then
     return nil
   end
-  local data = uv.fs_read(fd, length, 0)
-  uv.fs_close(fd)
+  local data = fs(uv.fs_read, fd, HEADER, 0)
+  fs(uv.fs_close, fd)
   return data
 end
 
@@ -55,8 +111,8 @@ local function conversation(entry)
 end
 
 --- Read only the beginning of a transcript; omp owns all loading and migration on resume.
-function M.read(path)
-  local data = prefix(path, HEADER)
+local function read(path, fs)
+  local data = prefix(path, fs)
   if not data then
     return nil
   end
@@ -135,12 +191,14 @@ function M.read(path)
 end
 
 --- Scan beyond the title window without reading or decoding an unbounded JSONL entry.
-local function read_conversation(file, checkpoint)
+local function read_conversation(fd, checkpoint)
   local complete = true
   local pending = ""
+  local position = 0
   while true do
-    local chunk, err = file:read(HEADER)
-    if not chunk then
+    checkpoint()
+    local chunk, err = async(uv.fs_read, fd, HEADER, position)
+    if not chunk or chunk == "" then
       if err then
         return nil
       end
@@ -154,8 +212,9 @@ local function read_conversation(file, checkpoint)
       if complete then
         return false
       end
-      return nil
+      return nil, true
     end
+    position = position + #chunk
     local offset = 1
     while offset <= #chunk do
       local newline = chunk:find("\n", offset, true)
@@ -184,16 +243,16 @@ local function read_conversation(file, checkpoint)
 end
 
 local function has_conversation(path, checkpoint)
-  local file = io.open(path, "rb")
-  if not file then
+  local fd = async(uv.fs_open, path, "r", 438)
+  if not fd then
     return nil
   end
-  local ok, result = pcall(read_conversation, file, checkpoint)
-  file:close()
+  local ok, result, checked = pcall(read_conversation, fd, checkpoint)
+  async(uv.fs_close, fd)
   if not ok then
     error(result, 0)
   end
-  return result
+  return result, checked
 end
 
 function M.path_key(path)
@@ -259,7 +318,8 @@ local function collect(excluded, checkpoint, probe)
   local candidates = {}
   local ids = {}
   local function scan(dir, buckets)
-    local handle = uv.fs_scandir(dir)
+    local handle = async(uv.fs_scandir, dir)
+    checkpoint()
     if not handle then
       return
     end
@@ -272,7 +332,7 @@ local function collect(excluded, checkpoint, probe)
       if kind == "directory" and buckets then
         scan(path, false)
       elseif kind == "file" and name:sub(-6) == ".jsonl" and (not next(excluded) or not excluded[M.path_key(path)]) then
-        local stat = uv.fs_stat(path)
+        local stat = async(uv.fs_stat, path)
         if stat then
           local id = name:match("^[^_]+_([%w_-]+)%.jsonl$")
           if id and #id <= 128 then
@@ -308,8 +368,9 @@ local function collect(excluded, checkpoint, probe)
         and cached.mtime.nsec == candidate.mtime.nsec
       then
         session = cached.session
+        candidate.checked = cached.checked
       else
-        session = M.read(candidate.path)
+        session = read(candidate.path, async)
         if session then
           session.modified = candidate.mtime.sec
           session.key = M.path_key(candidate.path)
@@ -321,8 +382,9 @@ local function collect(excluded, checkpoint, probe)
         if held and held[session.id] then
           live[#live + 1] = session
         else
-          if session.has_messages == nil then
-            local found = has_conversation(candidate.path, checkpoint)
+          if session.has_messages == nil and not candidate.checked then
+            local found, checked = has_conversation(candidate.path, checkpoint)
+            candidate.checked = checked
             if found ~= nil then
               -- A cancelled scan must not mutate an entry in the previous cache.
               session = vim.tbl_extend("force", session, { has_messages = found })
@@ -341,49 +403,19 @@ local function collect(excluded, checkpoint, probe)
   return out, held and live or nil
 end
 
-local ABORT = {}
-
---- Scan in short slices; a nil result means cancellation, not an empty history.
+--- Scan with asynchronous filesystem I/O; a nil result means cancellation, not an empty history.
 ---@param allowed (fun(): boolean)? checked when work starts or resumes
 function M.list(excluded, callback, allowed)
-  local deadline
-  local function check()
-    if allowed and not allowed() then
-      error(ABORT, 0)
-    end
-  end
-  local work = coroutine.wrap(function()
-    check()
-    local result, live = collect(excluded, function()
-      if uv.hrtime() >= deadline then
-        coroutine.yield()
-        check()
-      end
-    end, function(ids)
-      local held = coroutine.yield(ids)
-      check()
+  run(function(checkpoint)
+    local result, live = collect(excluded, checkpoint, function(ids)
+      local held = coroutine.yield(function(resume)
+        M.lease(ids, resume, allowed)
+      end)
+      checkpoint()
       return held
     end)
-    return result, live, true
-  end)
-  local function step(held)
-    deadline = uv.hrtime() + 8e6
-    local ok, result, live, done = pcall(work, held)
-    if not ok then
-      if result ~= ABORT then
-        error(result, 0)
-      end
-      return callback(nil)
-    end
-    if done then
-      callback(result, live)
-    elseif result then
-      M.lease(result, step, allowed)
-    else
-      vim.defer_fn(step, 1)
-    end
-  end
-  vim.schedule(step)
+    return nil, result, live
+  end, callback, allowed)
 end
 
 --- omp uses the PTY name on Unix and terminal-specific environment variables on Windows.
@@ -422,9 +454,9 @@ local function breadcrumb(c)
   return vim.fs.joinpath(storage("state", profile), id)
 end
 
-function M.active(c)
+local function active(c, fs)
   local file = breadcrumb(c)
-  local stat = file and uv.fs_stat(file)
+  local stat = file and fs(uv.fs_stat, file)
   -- A reused Unix PTY can still have a breadcrumb from its previous process.
   if
     not stat
@@ -439,7 +471,7 @@ function M.active(c)
   end
   local crumb = crumbs[file]
   if not (crumb and crumb.size == stat.size and crumb.sec == stat.mtime.sec and crumb.nsec == stat.mtime.nsec) then
-    local data = prefix(file, HEADER)
+    local data = prefix(file, fs)
     if not data then
       return nil
     end
@@ -451,7 +483,7 @@ function M.active(c)
     return nil
   end
   -- Normal transcripts append; Collab snapshots can atomically replace the file with a new parent.
-  local info = uv.fs_stat(crumb.path)
+  local info = fs(uv.fs_stat, crumb.path)
   local size = info and info.size or 0
   local cached = active_reads[crumb.path]
   if
@@ -462,11 +494,29 @@ function M.active(c)
       and (cached.size == size or (cached.size >= HEADER and size >= cached.size))
     )
   then
-    local session = M.read(crumb.path)
+    local session = read(crumb.path, fs)
     cached = session and { size = size, ino = info and info.ino, session = session }
     active_reads[crumb.path] = cached
   end
   return cached and cached.session or { path = crumb.path, cwd = crumb.cwd, name = "Untitled" }
+end
+
+function M.active(c)
+  return active(c, sync)
+end
+
+function M.resolve_active(items, callback, allowed)
+  run(function(checkpoint)
+    local result = {}
+    for _, item in ipairs(items) do
+      local c = item.console or item.host
+      if item.console or c.terminal_id then
+        result[item.key] = active(c, async)
+        checkpoint()
+      end
+    end
+    return nil, result
+  end, callback, allowed)
 end
 
 function M.cleanup(c)
