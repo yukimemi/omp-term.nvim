@@ -454,4 +454,27 @@ T["merges a wrapped Collab host after its ancestry arrives without duplicating t
   eq(#ancestry, 0)
 end
 
+T["does not relaunch ancestry lookups for a dead parent while its child remains published"] = function()
+  hosts[1] = { id = "legacy", pid = 101, cwd = root, cmd = {} }
+  local response = {
+    code = 0,
+    stdout = vim.json.encode({ hosts = { { pid = 103, instanceId = "one", cwd = root, sessionName = "Other host" } } }),
+  }
+  vim.cmd.OmpSessions()
+  finish(collab, response)
+  finish(ancestry, { code = 0, stdout = '{"103":102,"102":0}' })
+  eq(sidebar_text():find("unknown · collab", 1, true) ~= nil, true)
+  advance(10000)
+  finish(collab, response)
+  eq(#ancestry, 0)
+
+  advance(10000)
+  finish(collab, ok)
+  advance(10000)
+  finish(collab, response)
+  finish(ancestry, { code = 0, stdout = '{"103":101}' })
+  eq(sidebar_text():find("unknown · collab", 1, true), nil)
+  eq(sidebar_text():find("● Other host\n  unknown · detached", 1, true) ~= nil, true)
+end
+
 return T
