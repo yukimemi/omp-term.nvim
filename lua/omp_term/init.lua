@@ -1,4 +1,5 @@
 local M = {}
+local DEFAULT_POLL_INTERVAL = 10000
 
 ---@class OmpTermConfig
 ---@field exe string? omp executable; default `omp` (`omp.exe` is preferred on Windows over the `omp.cmd` wrapper)
@@ -17,6 +18,7 @@ local M = {}
 ---@field sessions_width integer width of the session sidebar
 ---@field sessions_dir string? override directory scanned for saved omp sessions
 ---@field sessions_limit integer maximum number of saved sessions in the sidebar
+---@field sessions_poll_interval integer positive Collab polling interval in milliseconds (default 10000)
 ---@field persistent boolean run omp in a headless Neovim that outlives this one, so a console can be detached and reattached
 M.config = {
   exe = nil,
@@ -35,12 +37,21 @@ M.config = {
   sessions_width = 40,
   sessions_dir = nil,
   sessions_limit = 100,
+  sessions_poll_interval = DEFAULT_POLL_INTERVAL,
   persistent = false,
 }
 
 ---@param opts OmpTermConfig?
 function M.setup(opts)
   M.config = vim.tbl_deep_extend("force", M.config, opts or {})
+  local interval = M.config.sessions_poll_interval
+  if type(interval) ~= "number" or interval <= 0 or interval % 1 ~= 0 then
+    M.config.sessions_poll_interval = DEFAULT_POLL_INTERVAL
+    vim.notify(
+      "omp: sessions_poll_interval must be a positive integer in milliseconds; using 10000",
+      vim.log.levels.WARN
+    )
+  end
 end
 
 ---@return string

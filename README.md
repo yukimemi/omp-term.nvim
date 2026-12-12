@@ -81,7 +81,10 @@ Collab guests and their published original session share one Running entry when 
 selecting it prefers an existing console.
 
 Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.
-The sidebar polls `omp collab list --json` asynchronously while it is open, even when no console is open.
+The sidebar polls `omp collab list --json` asynchronously while visible in the current tab and Neovim has focus,
+even when no console is open. The next poll is scheduled after the previous one finishes. Slow polls (2 seconds or
+longer) and failed polls double the delay, up to eight times `sessions_poll_interval`; a fast successful poll restores
+the configured interval.
 Enable automatic publishing with `omp config set collab.autoStart control` if needed.
 External sessions without Collab are detected using `omp session lease --json`; their status is `unknown`
 and they must be controlled from their original client. A Direct session that has not saved a transcript yet
@@ -94,10 +97,12 @@ cannot be discovered this way.
 | `r` | Refresh the list |
 | `q` | Close the sidebar without stopping any console |
 
-Running sessions refresh automatically. Saved history and ownership checks load in the background; reopening
-the sidebar shows cached results immediately. Live sessions appear only under Running; resuming history requires
-an omp version supporting `omp session lease` so a running session is not accidentally resumed a second time.
-For an alternate session directory, set `sessions_dir`. Press `r` to refresh on demand.
+Saved history and ownership checks refresh independently every 10 seconds. Automatic refresh pauses when the sidebar
+is hidden or Neovim loses focus. Reopening shows cached results immediately, and only overdue work resumes.
+Live sessions appear only under Running; resuming history requires an omp version supporting `omp session lease`
+so a running session is not accidentally resumed a second time. For an alternate session directory, set `sessions_dir`.
+Press `r` to refresh history and poll Collab on demand without waiting for the interval or backoff. If a Collab poll
+is already running, the refresh uses its result instead of starting another request.
 
 ## Prompt buffer
 
@@ -193,6 +198,7 @@ require("omp_term").setup({
   sessions_width = 40,        -- sidebar width
   sessions_dir = nil,         -- default: omp's active profile session directory
   sessions_limit = 100,       -- most recent saved sessions shown in the sidebar
+  sessions_poll_interval = 10000, -- Collab polling interval in ms; positive integer (invalid values warn and use 10000)
   persistent = false,         -- run omp in a background Neovim so consoles can detach (see Persistent sessions)
 })
 ```

@@ -1,18 +1,24 @@
 local M = {}
 local api = vim.api
+local uv = vim.uv
 local console = require("omp_term.console")
 local sessions = require("omp_term.sessions")
 local attach = require("omp_term.attach")
 local views = {}
 local history = {}
 local leased = {}
-local last_scan = 0
-local history_ready = false
-local scanning = false
-local pending = false
+local HISTORY_INTERVAL = 10000
+local SLOW_POLL = 2000
+local history_due, poll_due = 0, 0
+local scanning, manual_view
 local active_paths = {}
-local timer_running = false
+local focused = true
+local active, generation = nil, 0
+local timer, armed
+local queued = false
+local redraw = true
 local status_pending = false
+local backoff = 1
 local published_hosts = {}
 local status_hl = {
   ["input required"] = "DiagnosticWarn",
@@ -30,11 +36,11 @@ local ancestry = {}
 local function update_status(res)
   published_hosts = {}
   if res.code ~= 0 then
-    return
+    return false
   end
   local ok, data = pcall(vim.json.decode, res.stdout)
-  if not ok or type(data) ~= "table" or type(data.hosts) ~= "table" then
-    return
+  if not ok or type(data) ~= "table" or not vim.islist(data.hosts) then
+    return false
   end
   published_hosts = attach.hosts(data)
   local pids = {}
@@ -48,6 +54,7 @@ local function update_status(res)
       ancestry[pid] = nil
     end
   end
+  return #published_hosts == #data.hosts
 end
 
 local function descendant(pid, root)
@@ -277,79 +284,215 @@ local function render(view, list, paths, ids)
   end
 end
 
-local function refresh(scan, poll)
-  for tab, view in pairs(views) do
-    if not api.nvim_win_is_valid(view.win) or api.nvim_win_get_buf(view.win) ~= view.buf then
-      views[tab] = nil
-    end
-  end
-  if not next(views) then
-    return
-  end
-  local list, paths, ids = running()
-  if poll and not status_pending then
-    status_pending = true
-    local ok = pcall(vim.system, { require("omp_term").exe(), "collab", "list", "--json" }, {
-      text = true,
-      timeout = 5000,
-    }, function(res)
-      vim.schedule(function()
-        status_pending = false
-        update_status(res)
-        refresh(false)
-      end)
-    end)
-    if not ok then
-      status_pending = false
-      published_hosts = {}
-    end
-  end
-  local changed = false
-  for path in pairs(paths) do
-    if not active_paths[path] then
-      changed = true
-      break
-    end
-  end
-  if not changed then
-    for path in pairs(active_paths) do
-      if not paths[path] then
-        changed = true
-        break
-      end
-    end
-  end
-  active_paths = paths
-  if scan or changed or (not history_ready and not scanning) then
-    if scanning then
-      pending = pending or scan or changed
-    else
-      scanning = true
-      last_scan = vim.uv.now()
-      sessions.list(paths, function(result, live)
-        history = result
-        leased = live or {}
-        history_ready = true
-        scanning = false
-        local rescan = pending
-        pending = false
-        refresh(rescan)
-      end)
-    end
-  end
-  for _, view in pairs(views) do
-    render(view, list, paths, ids)
+local function valid(view)
+  return api.nvim_win_is_valid(view.win) and api.nvim_win_get_buf(view.win) == view.buf
+end
+
+local function visible()
+  local view = views[api.nvim_get_current_tabpage()]
+  return view and valid(view) and view or nil
+end
+
+local function now()
+  return math.floor(uv.hrtime() / 1e6)
+end
+
+local function disarm()
+  if armed then
+    armed = nil
+    timer:stop()
   end
 end
 
-local function tick()
-  refresh(not scanning and vim.uv.now() - last_scan >= 10000, true)
-  if next(views) then
-    vim.defer_fn(tick, 2000)
-  else
-    timer_running = false
+local function activate(view)
+  if active ~= view then
+    active = view
+    generation = generation + 1
+    redraw = true
+    disarm()
   end
 end
+
+local reconcile
+
+local function request_reconcile()
+  if not queued then
+    queued = true
+    vim.schedule(function()
+      queued = false
+      reconcile()
+    end)
+  end
+end
+
+local function arm(due)
+  if armed and armed.due == due then
+    return
+  end
+  disarm()
+  if not due then
+    return
+  end
+  timer = timer or assert(uv.new_timer())
+  local token = { due = due }
+  armed = token
+  timer:start(
+    math.min(2147483647, math.max(0, due - now())),
+    0,
+    vim.schedule_wrap(function()
+      if armed == token then
+        armed = nil
+        reconcile()
+      end
+    end)
+  )
+end
+
+local function poll()
+  local omp = require("omp_term")
+  local started = now()
+  status_pending = true
+  local function complete(res, finished)
+    status_pending = false
+    local ok = update_status(res)
+    backoff = ok and finished - started < SLOW_POLL and 1 or math.min(backoff * 2, 8)
+    poll_due = finished + omp.config.sessions_poll_interval * backoff
+    redraw = true
+    -- The request may belong to a closed view. Only current lifecycle state can render or arm a timer.
+    request_reconcile()
+  end
+  local ok = pcall(vim.system, { omp.exe(), "collab", "list", "--json" }, { text = true, timeout = 5000 }, function(res)
+    local finished = now()
+    vim.schedule(function()
+      complete(res, finished)
+    end)
+  end)
+  if not ok then
+    complete({ code = -1 }, now())
+  end
+end
+
+local function paths_changed(paths)
+  for path in pairs(paths) do
+    if not active_paths[path] then
+      return true
+    end
+  end
+  for path in pairs(active_paths) do
+    if not paths[path] then
+      return true
+    end
+  end
+  return false
+end
+
+local function scan(view, paths, manual, time)
+  local epoch = generation
+  scanning = true
+  history_due = time + HISTORY_INTERVAL
+  sessions.list(paths, function(result, live)
+    scanning = false
+    if result then
+      history = result
+      leased = live or {}
+    else
+      history_due = 0
+    end
+    redraw = true
+    request_reconcile()
+  end, function()
+    return visible() == view and (manual or (focused and generation == epoch))
+  end)
+end
+
+reconcile = function(opening)
+  for tab, view in pairs(views) do
+    if not valid(view) then
+      views[tab] = nil
+    end
+  end
+  local view = visible()
+  activate(focused and view or nil)
+  if manual_view ~= view then
+    manual_view = nil
+  end
+  if not active and not manual_view and not opening then
+    return
+  end
+
+  local time = now()
+  local manual = manual_view ~= nil
+  if not status_pending and active and poll_due <= time then
+    poll()
+  end
+  local scan_due = not scanning and (manual or (active and history_due <= time))
+  if redraw or scan_due then
+    local list, paths, ids = running()
+    if paths_changed(paths) then
+      history_due = 0
+    end
+    active_paths = paths
+    if not scanning and (manual or (active and history_due <= time)) then
+      manual_view = nil
+      scan(view, paths, manual, time)
+    end
+    render(view, list, paths, ids)
+    redraw = false
+  end
+
+  if active then
+    local due = not status_pending and poll_due or nil
+    if not scanning then
+      due = due and math.min(due, history_due) or history_due
+    end
+    arm(due)
+  end
+end
+
+local function manual_refresh(view)
+  if visible() ~= view then
+    return
+  end
+  -- A pending manual scan must not force a second poll when the first one completes.
+  if not status_pending then
+    poll()
+  end
+  manual_view = view
+  redraw = true
+  reconcile()
+end
+
+local group = api.nvim_create_augroup("omp_term_sidebar", { clear = true })
+api.nvim_create_autocmd({ "FocusLost", "FocusGained" }, {
+  group = group,
+  callback = function(ev)
+    focused = ev.event == "FocusGained"
+    if not focused then
+      activate(nil)
+    elseif next(views) then
+      request_reconcile()
+    end
+  end,
+})
+api.nvim_create_autocmd("TabLeave", {
+  group = group,
+  callback = function()
+    activate(nil)
+    manual_view = nil
+  end,
+})
+api.nvim_create_autocmd({ "TabEnter", "WinClosed", "BufWinEnter", "BufWinLeave", "BufEnter" }, {
+  group = group,
+  callback = function(ev)
+    if next(views) then
+      if ev.event == "BufEnter" then
+        local view = visible()
+        redraw = redraw or (view ~= nil and ev.buf == view.buf)
+      end
+      request_reconcile()
+    end
+  end,
+})
 
 local function from_sidebar(view)
   if api.nvim_win_is_valid(view.origin) and api.nvim_win_get_tabpage(view.origin) == view.tab then
@@ -395,7 +538,7 @@ local function open_row(view)
       console.reattach(item.host)
     elseif ids[s.id] then
       vim.notify("omp: session is already running; select it under Running", vim.log.levels.WARN)
-      refresh(true, true)
+      manual_refresh(view)
     else
       if view.opening then
         return
@@ -413,19 +556,20 @@ local function open_row(view)
         end
         if not held or held[s.id] or unknown[s.id] then
           vim.notify("omp: session is running or ownership could not be checked; not resuming", vim.log.levels.WARN)
-          refresh(true, true)
+          M.changed()
         elseif vim.uv.fs_stat(s.path) then
           from_sidebar(view)
           local stat = vim.uv.fs_stat(s.cwd)
           require("omp_term").open({ "--resume", s.path }, true, stat and stat.type == "directory" and s.cwd or nil)
         else
           vim.notify("omp: session no longer exists", vim.log.levels.WARN)
-          refresh(true)
+          M.changed()
         end
       end)
     end
   end
-  refresh(false)
+  redraw = true
+  request_reconcile()
 end
 
 function M.toggle()
@@ -441,6 +585,7 @@ function M.toggle()
       api.nvim_win_close(view.win, false)
     end
     views[tab] = nil
+    reconcile()
     return
   end
   local origin = api.nvim_get_current_win()
@@ -472,27 +617,18 @@ function M.toggle()
     require("omp_term").open({}, true)
   end, "new session")
   map("r", function()
-    refresh(true, true)
+    manual_refresh(view)
   end, "refresh sessions")
   map("q", M.toggle, "close sessions")
-  api.nvim_create_autocmd("BufEnter", {
-    buffer = buf,
-    callback = function()
-      refresh(false)
-    end,
-  })
-  refresh(not scanning, true)
-  if not timer_running then
-    timer_running = true
-    vim.defer_fn(tick, 2000)
-  end
+  redraw = true
+  reconcile(true)
 end
 
 function M.changed()
+  history_due = 0
+  redraw = true
   if next(views) then
-    vim.schedule(function()
-      refresh(true, true)
-    end)
+    request_reconcile()
   end
 end
 

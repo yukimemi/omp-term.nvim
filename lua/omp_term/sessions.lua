@@ -184,7 +184,10 @@ local function has_conversation(path, checkpoint)
         pending = ""
       end
       offset = last + (newline and 2 or 1)
-      checkpoint()
+      if not checkpoint() then
+        file:close()
+        return nil, true
+      end
     end
   end
 end
@@ -195,12 +198,15 @@ function M.path_key(path)
 end
 
 --- Ask omp about ownership, without taking a lease or reading the transcripts.
-function M.lease(ids, callback)
+function M.lease(ids, callback, allowed)
   local held, unknown = {}, {}
   local exe = require("omp_term").exe()
   local limit = exe:lower():match("%.cmd$") and 7000 or 24000
   local i = 1
   local function batch()
+    if allowed and not allowed() then
+      return callback(nil)
+    end
     if i > #ids then
       return callback(held, unknown)
     end
@@ -213,6 +219,9 @@ function M.lease(ids, callback)
     until i > #ids or bytes + #ids[i] + 3 > limit
     local ok = pcall(vim.system, args, { text = true, timeout = 5000 }, function(res)
       vim.schedule(function()
+        if allowed and not allowed() then
+          return callback(nil)
+        end
         local decoded, data = pcall(vim.json.decode, res.stdout)
         if
           res.code ~= 0
@@ -248,7 +257,7 @@ local function collect(excluded, checkpoint, probe)
   local function scan(dir, buckets)
     local handle = uv.fs_scandir(dir)
     if not handle then
-      return
+      return true
     end
     while true do
       local name, kind = uv.fs_scandir_next(handle)
@@ -257,7 +266,9 @@ local function collect(excluded, checkpoint, probe)
       end
       local path = vim.fs.joinpath(dir, name)
       if kind == "directory" and buckets then
-        scan(path, false)
+        if not scan(path, false) then
+          return false
+        end
       elseif kind == "file" and name:sub(-6) == ".jsonl" and (not next(excluded) or not excluded[M.path_key(path)]) then
         local stat = uv.fs_stat(path)
         if stat then
@@ -268,11 +279,19 @@ local function collect(excluded, checkpoint, probe)
           candidates[#candidates + 1] = { path = path, mtime = stat.mtime, size = stat.size, id = id }
         end
       end
-      checkpoint()
+      if not checkpoint() then
+        return false
+      end
     end
+    return true
   end
-  scan(root, true)
-  local held = probe(ids)
+  if not scan(root, true) then
+    return
+  end
+  local held, cancelled = probe(ids)
+  if cancelled then
+    return
+  end
   table.sort(candidates, function(a, b)
     if a.mtime.sec ~= b.mtime.sec then
       return a.mtime.sec > b.mtime.sec
@@ -309,7 +328,15 @@ local function collect(excluded, checkpoint, probe)
           live[#live + 1] = session
         else
           if session.has_messages == nil then
-            session.has_messages = has_conversation(candidate.path, checkpoint)
+            local found, aborted = has_conversation(candidate.path, checkpoint)
+            if aborted then
+              return
+            end
+            if found ~= nil then
+              -- A cancelled scan must not mutate an entry in the previous cache.
+              session = vim.tbl_extend("force", session, { has_messages = found })
+              candidate.session = session
+            end
           end
           if session.has_messages ~= false and #out < config.sessions_limit then
             out[#out + 1] = session
@@ -317,23 +344,32 @@ local function collect(excluded, checkpoint, probe)
         end
       end
     end
-    checkpoint()
+    if not checkpoint() then
+      return
+    end
   end
   cached_reads = reads
-  return out, held and live or nil, true
+  return out, held and live or nil
 end
 
---- Scan in short slices so large history directories do not block the editor.
-function M.list(excluded, callback)
+--- Scan in short slices; a nil result means cancellation, not an empty history.
+function M.list(excluded, callback, allowed)
   local deadline
   local work = coroutine.wrap(function()
-    return collect(excluded, function()
+    if not allowed() then
+      return nil, nil, true
+    end
+    local result, live = collect(excluded, function()
       if uv.hrtime() >= deadline then
         coroutine.yield()
+        return allowed()
       end
+      return true
     end, function(ids)
-      return coroutine.yield(ids)
+      local held = coroutine.yield(ids)
+      return held, not allowed()
     end)
+    return result, live, true
   end)
   local function step(held)
     deadline = uv.hrtime() + 8e6
@@ -341,7 +377,7 @@ function M.list(excluded, callback)
     if done then
       callback(result, live)
     elseif result then
-      M.lease(result, step)
+      M.lease(result, step, allowed)
     else
       vim.defer_fn(step, 1)
     end
