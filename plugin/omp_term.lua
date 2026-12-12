@@ -8,8 +8,7 @@ if vim.fn.has("nvim-0.11") == 0 then
   return
 end
 
--- Track focus even before the first sidebar is opened.
-local sidebar = require("omp_term.sidebar")
+require("omp_term.focus")
 
 local flags_by_exe = {}
 
@@ -83,7 +82,9 @@ vim.api.nvim_create_user_command("OmpSwitch", function()
   require("omp_term").switch()
 end, { desc = "Pick an omp console and focus it" })
 
-vim.api.nvim_create_user_command("OmpSessions", sidebar.toggle, { desc = "Toggle the omp session sidebar" })
+vim.api.nvim_create_user_command("OmpSessions", function()
+  require("omp_term").sessions()
+end, { desc = "Toggle the omp session sidebar" })
 
 vim.api.nvim_create_user_command("OmpAttach", function()
   require("omp_term").attach()

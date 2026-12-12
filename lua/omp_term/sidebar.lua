@@ -4,6 +4,7 @@ local uv = vim.uv
 local console = require("omp_term.console")
 local sessions = require("omp_term.sessions")
 local attach = require("omp_term.attach")
+local focus = require("omp_term.focus")
 local views = {}
 local history = {}
 local leased = {}
@@ -12,7 +13,6 @@ local SLOW_POLL = 2000
 local history_due, poll_due = 0, 0
 local scanning, manual_view
 local active_paths = {}
-local focused = true
 local active, generation = nil, 0
 local timer, armed
 local queued = false
@@ -54,7 +54,7 @@ local function update_status(res)
       ancestry[pid] = nil
     end
   end
-  return #published_hosts == #data.hosts
+  return true
 end
 
 local function descendant(pid, root)
@@ -401,7 +401,7 @@ local function scan(view, paths, manual, time)
     redraw = true
     request_reconcile()
   end, function()
-    return visible() == view and (manual or (focused and generation == epoch))
+    return visible() == view and (manual or (focus.focused and generation == epoch))
   end)
 end
 
@@ -412,7 +412,7 @@ reconcile = function(opening)
     end
   end
   local view = visible()
-  activate(focused and view or nil)
+  activate(focus.focused and view or nil)
   if manual_view ~= view then
     manual_view = nil
   end
@@ -466,8 +466,7 @@ local group = api.nvim_create_augroup("omp_term_sidebar", { clear = true })
 api.nvim_create_autocmd({ "FocusLost", "FocusGained" }, {
   group = group,
   callback = function(ev)
-    focused = ev.event == "FocusGained"
-    if not focused then
+    if ev.event == "FocusLost" then
       activate(nil)
     elseif next(views) then
       request_reconcile()

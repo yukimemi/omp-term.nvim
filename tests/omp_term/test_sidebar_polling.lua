@@ -123,6 +123,7 @@ local T = test.new_set({
       flush()
       package.loaded["omp_term.sidebar"] = nil
       package.loaded["omp_term.sessions"] = nil
+      package.loaded["omp_term.focus"] = nil
       package.loaded["omp_term.host"] = host
       uv.hrtime, uv.new_timer, vim.system, vim.defer_fn, io.open, vim.notify =
         hrtime, new_timer, system, defer, open, notify
@@ -185,12 +186,19 @@ T["counts from completion and backs off up to eight times before recovering"] = 
   fail_spawn = false
   expect_after(4000)
   advance(499)
-  finish(collab, ok)
+  finish(collab, {
+    code = 0,
+    stdout = '{"hosts":[{"cwd":"project","sessionName":"Invalid host"},{"instanceId":"one","cwd":"project","sessionName":"Valid host"}]}',
+  })
+  eq(sidebar_text():find("Valid host", 1, true) ~= nil, true)
+  eq(sidebar_text():find("Invalid host", 1, true), nil)
   expect_after(500)
 end
 
 T["pauses outside the current tab and while unfocused, coalescing history changes"] = function()
   focus(false)
+  eq(package.loaded["omp_term.sidebar"], nil)
+  eq(package.loaded["omp_term.sessions"], nil)
   transcript("first", "First history")
   vim.cmd.OmpSessions()
   flush()
@@ -314,6 +322,17 @@ T["cancels ownership batches on focus loss without replacing cached history"] = 
   eq(#leases, 1)
   finish(leases, lease_ok)
   eq(sidebar_text():find("New history", 1, true) ~= nil, true)
+end
+
+T["lists saved history without a cancellation predicate"] = function()
+  transcript("saved", "Saved history")
+  local history
+  require("omp_term.sessions").list({}, function(result)
+    history = result
+  end)
+  flush()
+  finish(leases, lease_ok)
+  eq(history[1].name, "Saved history")
 end
 
 T["closes a transcript when a yielded scan loses its visible sidebar"] = function()

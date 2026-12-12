@@ -135,17 +135,12 @@ function M.read(path)
 end
 
 --- Scan beyond the title window without reading or decoding an unbounded JSONL entry.
-local function has_conversation(path, checkpoint)
-  local file = io.open(path, "rb")
-  if not file then
-    return nil
-  end
+local function read_conversation(file, checkpoint)
   local complete = true
   local pending = ""
   while true do
     local chunk, err = file:read(HEADER)
     if not chunk then
-      file:close()
       if err then
         return nil
       end
@@ -176,7 +171,6 @@ local function has_conversation(path, checkpoint)
         if pending and pending ~= "" then
           local ok, entry = pcall(vim.json.decode, pending)
           if ok and conversation(entry) then
-            file:close()
             return true
           end
           complete = complete and ok and type(entry) == "table"
@@ -184,12 +178,22 @@ local function has_conversation(path, checkpoint)
         pending = ""
       end
       offset = last + (newline and 2 or 1)
-      if not checkpoint() then
-        file:close()
-        return nil, true
-      end
+      checkpoint()
     end
   end
+end
+
+local function has_conversation(path, checkpoint)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  local ok, result = pcall(read_conversation, file, checkpoint)
+  file:close()
+  if not ok then
+    error(result, 0)
+  end
+  return result
 end
 
 function M.path_key(path)
@@ -257,7 +261,7 @@ local function collect(excluded, checkpoint, probe)
   local function scan(dir, buckets)
     local handle = uv.fs_scandir(dir)
     if not handle then
-      return true
+      return
     end
     while true do
       local name, kind = uv.fs_scandir_next(handle)
@@ -266,9 +270,7 @@ local function collect(excluded, checkpoint, probe)
       end
       local path = vim.fs.joinpath(dir, name)
       if kind == "directory" and buckets then
-        if not scan(path, false) then
-          return false
-        end
+        scan(path, false)
       elseif kind == "file" and name:sub(-6) == ".jsonl" and (not next(excluded) or not excluded[M.path_key(path)]) then
         local stat = uv.fs_stat(path)
         if stat then
@@ -279,19 +281,11 @@ local function collect(excluded, checkpoint, probe)
           candidates[#candidates + 1] = { path = path, mtime = stat.mtime, size = stat.size, id = id }
         end
       end
-      if not checkpoint() then
-        return false
-      end
+      checkpoint()
     end
-    return true
   end
-  if not scan(root, true) then
-    return
-  end
-  local held, cancelled = probe(ids)
-  if cancelled then
-    return
-  end
+  scan(root, true)
+  local held = probe(ids)
   table.sort(candidates, function(a, b)
     if a.mtime.sec ~= b.mtime.sec then
       return a.mtime.sec > b.mtime.sec
@@ -328,10 +322,7 @@ local function collect(excluded, checkpoint, probe)
           live[#live + 1] = session
         else
           if session.has_messages == nil then
-            local found, aborted = has_conversation(candidate.path, checkpoint)
-            if aborted then
-              return
-            end
+            local found = has_conversation(candidate.path, checkpoint)
             if found ~= nil then
               -- A cancelled scan must not mutate an entry in the previous cache.
               session = vim.tbl_extend("force", session, { has_messages = found })
@@ -344,36 +335,46 @@ local function collect(excluded, checkpoint, probe)
         end
       end
     end
-    if not checkpoint() then
-      return
-    end
+    checkpoint()
   end
   cached_reads = reads
   return out, held and live or nil
 end
 
+local ABORT = {}
+
 --- Scan in short slices; a nil result means cancellation, not an empty history.
+---@param allowed (fun(): boolean)? checked when work starts or resumes
 function M.list(excluded, callback, allowed)
   local deadline
-  local work = coroutine.wrap(function()
-    if not allowed() then
-      return nil, nil, true
+  local function check()
+    if allowed and not allowed() then
+      error(ABORT, 0)
     end
+  end
+  local work = coroutine.wrap(function()
+    check()
     local result, live = collect(excluded, function()
       if uv.hrtime() >= deadline then
         coroutine.yield()
-        return allowed()
+        check()
       end
-      return true
     end, function(ids)
       local held = coroutine.yield(ids)
-      return held, not allowed()
+      check()
+      return held
     end)
     return result, live, true
   end)
   local function step(held)
     deadline = uv.hrtime() + 8e6
-    local result, live, done = work(held)
+    local ok, result, live, done = pcall(work, held)
+    if not ok then
+      if result ~= ABORT then
+        error(result, 0)
+      end
+      return callback(nil)
+    end
     if done then
       callback(result, live)
     elseif result then
