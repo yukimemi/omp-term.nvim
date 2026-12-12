@@ -102,6 +102,8 @@ For an alternate session directory, set `sessions_dir`. Press `r` to refresh on 
 ## Prompt buffer
 
 Press `<CR>` in the console's Normal mode (or run `:OmpPrompt`) to write a prompt with all of Vim's editing.
+If the prompt is already visible in the current tab, it gets focus without opening another split.
+Closing the prompt keeps the draft.
 
 | Key | Mode | Action |
 | --- | --- | --- |

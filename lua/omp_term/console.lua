@@ -9,7 +9,8 @@ local M = {}
 ---@field started_sec integer
 ---@field started_usec integer
 ---@field prompt_buf integer?
----@field prompt_win integer?
+---@field prompt_win integer? split created for the prompt
+---@field prompt_lock_win integer? window locked to the prompt with 'winfixbuf'
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
 ---@field feed fun(data: string)? render host output without forwarding terminal replies
@@ -173,12 +174,14 @@ local function ensure_autocmds()
     group = augroup,
     callback = function()
       for _, c in pairs(consoles) do
-        local pw = c.prompt_win
-        if pw and not M.prompt_win(c) then
-          if vim.api.nvim_win_is_valid(pw) then
+        local pw = c.prompt_lock_win
+        if pw then
+          if not vim.api.nvim_win_is_valid(pw) then
+            c.prompt_lock_win = nil
+          elseif vim.api.nvim_win_get_buf(pw) ~= c.prompt_buf then
             vim.wo[pw].winfixbuf = false
+            c.prompt_lock_win = nil
           end
-          c.prompt_win = nil
         end
       end
     end,

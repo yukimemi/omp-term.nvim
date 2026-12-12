@@ -98,7 +98,7 @@ end
 function M.open(c, opts)
   opts = opts or {}
   local pb = ensure_buf(c)
-  local pw = console.prompt_win(c)
+  local pw = console.prompt_win(c) or console.win_of(pb)
   if not pw then
     local cw = console.win_of(c.buf) or console.show(c)
     pw = vim.api.nvim_open_win(pb, true, {
@@ -106,9 +106,7 @@ function M.open(c, opts)
       win = cw,
       height = require("omp_term").config.prompt_height,
     })
-    console.follow(c)
     vim.wo[pw].winfixheight = true
-    vim.wo[pw].winfixbuf = true
     vim.wo[pw].wrap = true
     vim.wo[pw].linebreak = true
     vim.wo[pw].number = false
@@ -126,9 +124,13 @@ function M.open(c, opts)
     })
   else
     vim.api.nvim_set_current_win(pw)
-    -- Coming back from the console's Normal mode leaves its cursor mid-scrollback, where it stops tailing output.
-    console.follow(c)
   end
+  if pw == c.prompt_win and c.prompt_lock_win ~= pw then
+    vim.wo[pw].winfixbuf = true
+    c.prompt_lock_win = pw
+  end
+  -- Coming back from the console's Normal mode leaves its cursor mid-scrollback, where it stops tailing output.
+  console.follow(c)
   if opts.startinsert ~= false then
     vim.cmd("startinsert!")
   end
