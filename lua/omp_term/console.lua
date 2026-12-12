@@ -9,6 +9,7 @@ local M = {}
 ---@field started_sec integer
 ---@field started_usec integer
 ---@field prompt_buf integer?
+---@field prompt_win integer? split created for the prompt
 ---@field prompt_lock_win integer? window locked to the prompt with 'winfixbuf'
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
@@ -55,7 +56,10 @@ end
 ---@param c OmpConsole
 ---@return integer?
 function M.prompt_win(c)
-  return c.prompt_buf and vim.fn.win_findbuf(c.prompt_buf)[1]
+  local win = c.prompt_win
+  if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == c.prompt_buf then
+    return win
+  end
 end
 
 local function close_orphan_prompt(c)

@@ -98,7 +98,7 @@ end
 function M.open(c, opts)
   opts = opts or {}
   local pb = ensure_buf(c)
-  local pw = console.prompt_win(c)
+  local pw = console.prompt_win(c) or console.win_of(pb)
   if not pw then
     local cw = console.win_of(c.buf) or console.show(c)
     pw = vim.api.nvim_open_win(pb, true, {
@@ -112,6 +112,7 @@ function M.open(c, opts)
     vim.wo[pw].number = false
     vim.wo[pw].relativenumber = false
     vim.wo[pw].signcolumn = "no"
+    c.prompt_win = pw
     vim.api.nvim_create_autocmd("WinClosed", {
       pattern = tostring(pw),
       once = true,
@@ -124,7 +125,7 @@ function M.open(c, opts)
   else
     vim.api.nvim_set_current_win(pw)
   end
-  if c.prompt_lock_win ~= pw then
+  if pw == c.prompt_win and c.prompt_lock_win ~= pw then
     vim.wo[pw].winfixbuf = true
     c.prompt_lock_win = pw
   end
