@@ -294,11 +294,18 @@ T["manual refresh bypasses backoff and shares a pending Collab response"] = func
   finish(leases, lease_ok)
   eq(sidebar_text():find("Updated by manual refresh", 1, true) ~= nil, true)
   focus(false)
+  transcript("first", "Updated while unfocused")
   press_r()
   flush()
   eq({ attempts, #leases }, { 3, 1 })
-  finish(collab, ok)
   finish(leases, lease_ok)
+  eq(sidebar_text():find("Updated while unfocused", 1, true) ~= nil, true)
+  eq(sidebar_text():find("History (refreshing", 1, true), nil)
+  finish(collab, {
+    code = 0,
+    stdout = '{"hosts":[{"instanceId":"one","cwd":"project","sessionName":"Manual host"}]}',
+  })
+  eq(sidebar_text():find("Manual host", 1, true) ~= nil, true)
   eq(timers[1].due, nil)
 end
 

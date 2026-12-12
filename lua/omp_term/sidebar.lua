@@ -15,9 +15,9 @@ local scanning, manual_view
 local active_paths = {}
 local active, generation = nil, 0
 local timer, armed
-local queued = false
+local queued, queued_draw_view = false, nil
 local redraw = true
-local status_pending = false
+local status_pending, manual_poll_view = false, nil
 local backoff = 1
 local published_hosts = {}
 local status_hl = {
@@ -315,12 +315,16 @@ end
 
 local reconcile
 
-local function request_reconcile()
+local function request_reconcile(draw_view)
+  if draw_view and visible() == draw_view then
+    queued_draw_view = draw_view
+  end
   if not queued then
     queued = true
     vim.schedule(function()
-      queued = false
-      reconcile()
+      local requested_view = queued_draw_view
+      queued, queued_draw_view = false, nil
+      reconcile(requested_view)
     end)
   end
 end
@@ -358,8 +362,8 @@ local function poll()
     backoff = ok and finished - started < SLOW_POLL and 1 or math.min(backoff * 2, 8)
     poll_due = finished + omp.config.sessions_poll_interval * backoff
     redraw = true
-    -- The request may belong to a closed view. Only current lifecycle state can render or arm a timer.
-    request_reconcile()
+    request_reconcile(manual_poll_view)
+    manual_poll_view = nil
   end
   local ok = pcall(vim.system, { omp.exe(), "collab", "list", "--json" }, { text = true, timeout = 5000 }, function(res)
     local finished = now()
@@ -399,13 +403,13 @@ local function scan(view, paths, manual, time)
       history_due = 0
     end
     redraw = true
-    request_reconcile()
+    request_reconcile(manual and result and view or nil)
   end, function()
     return visible() == view and (manual or (focus.focused and generation == epoch))
   end)
 end
 
-reconcile = function(opening)
+reconcile = function(draw_view)
   for tab, view in pairs(views) do
     if not valid(view) then
       views[tab] = nil
@@ -416,7 +420,7 @@ reconcile = function(opening)
   if manual_view ~= view then
     manual_view = nil
   end
-  if not active and not manual_view and not opening then
+  if not view or (not active and not manual_view and view ~= draw_view) then
     return
   end
 
@@ -453,7 +457,8 @@ local function manual_refresh(view)
   if visible() ~= view then
     return
   end
-  -- A pending manual scan must not force a second poll when the first one completes.
+  -- Also render the response when this refresh shares an automatic poll already in flight.
+  manual_poll_view = view
   if not status_pending then
     poll()
   end
@@ -620,7 +625,7 @@ function M.toggle()
   end, "refresh sessions")
   map("q", M.toggle, "close sessions")
   redraw = true
-  reconcile(true)
+  reconcile(view)
 end
 
 function M.changed()
