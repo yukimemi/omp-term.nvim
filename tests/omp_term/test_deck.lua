@@ -43,14 +43,14 @@ local function http(method, path, body)
   return 404, "unexpected path"
 end
 
-local function listen()
-  server = uv.new_tcp()
-  assert(server:bind("127.0.0.1", 0))
-  local address = assert(server:getsockname())
-  assert(server:listen(16, function(err)
+local function listen(handler)
+  local listener = uv.new_tcp()
+  assert(listener:bind("127.0.0.1", 0))
+  local address = assert(listener:getsockname())
+  assert(listener:listen(16, function(err)
     assert(not err, err)
     local client = uv.new_tcp()
-    assert(server:accept(client))
+    assert(listener:accept(client))
     clients[client] = true
     local received = ""
     client:read_start(function(read_err, chunk)
@@ -66,7 +66,7 @@ local function listen()
       client:read_stop()
       vim.schedule(function()
         local method, path = assert(header:match("^(%u+) (%S+)"))
-        local code, payload = http(method, path, body)
+        local code, payload = handler(method, path, body)
         client:write(
           ("HTTP/1.1 %d OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"):format(code, #payload, payload),
           function()
@@ -77,7 +77,7 @@ local function listen()
       end)
     end)
   end))
-  return "http://127.0.0.1:" .. address.port
+  return "http://127.0.0.1:" .. address.port, listener
 end
 
 local function wait_for(predicate)
@@ -113,7 +113,7 @@ local T = test.new_set({
       while #selections > 2 do
         table.remove(selections)
       end
-      url = listen()
+      url, server = listen(http)
       root = vim.fn.tempname()
       vim.fn.mkdir(root, "p")
       local listeners = vim.fs.joinpath(root, ".omp-deck", "listeners")
@@ -281,6 +281,51 @@ T["keeps the sidebar open without resuming when disabled, ambiguous, or unreacha
   eq(notices[4]:find("cannot connect", 1, true) ~= nil, true)
   eq(api.nvim_get_current_win(), side)
   eq(#commands, 0)
+end
+
+T["does not open a chat when a second listener reports ambiguous ownership"] = function()
+  omp.setup({ deck = true })
+  local other, listener = listen(function()
+    return 200,
+      vim.json.encode({
+        version = 1,
+        sessions = { { id = "first", sessionId = session.id }, { id = "second", sessionId = session.id } },
+      })
+  end)
+  local ok, err = pcall(function()
+    local name = vim.fn.getpid() .. "-other.url"
+    vim.fn.writefile({ other }, vim.fs.joinpath(root, ".omp-deck", "listeners", name))
+    local side = sidebar()
+    key("<CR>")
+    wait_for(function()
+      return (notices[#notices] or ""):find("multiple Direct processes", 1, true)
+    end)
+    eq(api.nvim_get_current_win(), side)
+    eq(#commands, 0)
+  end)
+  listener:close()
+  assert(ok, err)
+end
+
+T["closes a last chat window while a float is visible"] = function()
+  omp.setup({ deck = true })
+  sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck"
+  end)
+  vim.cmd("only")
+  local win = api.nvim_open_win(api.nvim_create_buf(false, true), false, {
+    relative = "editor",
+    row = 0,
+    col = 0,
+    width = 2,
+    height = 1,
+  })
+  key("q")
+  eq(vim.bo.filetype, "")
+  eq(api.nvim_win_is_valid(win), true)
+  api.nvim_win_close(win, true)
 end
 
 return T

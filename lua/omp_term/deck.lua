@@ -342,6 +342,17 @@ local function scratch(filetype)
   return buf
 end
 
+local function hide_win(win)
+  for _, other in ipairs(api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win))) do
+    if other ~= win and api.nvim_win_get_config(other).relative == "" then
+      return api.nvim_win_hide(win)
+    end
+  end
+  api.nvim_win_call(win, function()
+    vim.cmd("enew")
+  end)
+end
+
 local function show_prompt(c)
   c.ensure_draft()
   for _, win in ipairs(vim.fn.win_findbuf(c.draft)) do
@@ -416,11 +427,7 @@ local function open(url, id, session)
       end, 12000)
     end
     local function hide()
-      if #api.nvim_tabpage_list_wins(0) == 1 then
-        vim.cmd("enew")
-      else
-        vim.cmd("hide")
-      end
+      hide_win(api.nvim_get_current_win())
     end
     -- The draft can be deleted on its own (:bdelete / :bwipeout); recreate it on demand.
     function c.ensure_draft()
@@ -465,13 +472,7 @@ local function open(url, id, session)
             and api.nvim_win_get_buf(win) == c.draft
             and #vim.fn.win_findbuf(c.buf) == 0
           then
-            if #api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win)) == 1 then
-              api.nvim_win_call(win, function()
-                vim.cmd("enew")
-              end)
-            else
-              api.nvim_win_hide(win)
-            end
+            hide_win(win)
           end
         end)
       end,
@@ -510,6 +511,8 @@ local function open(url, id, session)
   end
 end
 
+local ambiguous_message = "multiple Direct processes claim this session; not attaching"
+
 local function lookup(url, session, done)
   if type(url) ~= "string" or not url:match("^https?://[^/%s]+") or url:find("[%s?#]") then
     return done(nil, "deck_url must be an HTTP(S) base URL")
@@ -529,7 +532,7 @@ local function lookup(url, session, done)
     for _, entry in ipairs(data.sessions) do
       if type(entry) == "table" and entry.sessionId == session.id and type(entry.id) == "string" and entry.id ~= "" then
         if match then
-          return done(nil, "multiple Direct processes claim this session; not attaching")
+          return done(nil, ambiguous_message, true)
         end
         match = entry.id
       end
@@ -550,10 +553,16 @@ function M.attach(url, session, done)
   local home = vim.uv.os_homedir()
   local urls = {}
   if home then
-    for _, file in ipairs(vim.fn.globpath(vim.fs.joinpath(home, ".omp-deck", "listeners"), "*.url", false, true)) do
-      local pid = tonumber(vim.fs.basename(file):match("^(%d+)%-"))
-      if pid and vim.uv.kill(pid, 0) then
-        local ok, lines = pcall(vim.fn.readfile, file, "", 1)
+    local dir = vim.fs.joinpath(home, ".omp-deck", "listeners")
+    local scan = vim.uv.fs_scandir(dir)
+    while scan do
+      local name, kind = vim.uv.fs_scandir_next(scan)
+      if not name then
+        break
+      end
+      local pid = tonumber(name:match("^(%d+)%-[^/]+%.url$"))
+      if kind == "file" and pid and pid > 0 and vim.uv.kill(pid, 0) then
+        local ok, lines = pcall(vim.fn.readfile, vim.fs.joinpath(dir, name), "", 1)
         if ok and lines[1] and lines[1]:match("^http://.-:%d+$") then
           urls[lines[1]] = true
         end
@@ -564,19 +573,18 @@ function M.attach(url, session, done)
   if remaining == 0 then
     return done()
   end
-  local matches, failure = {}, nil
+  local selected, failure, ambiguous
   for endpoint in pairs(urls) do
-    lookup(endpoint, session, function(show, err)
-      if show then
-        matches[#matches + 1] = show
-      end
+    lookup(endpoint, session, function(show, err, duplicate)
+      ambiguous = ambiguous or duplicate or (selected ~= nil and show ~= nil)
+      selected = selected or show
       failure = failure or err
       remaining = remaining - 1
       if remaining == 0 then
-        if #matches > 1 then
-          done(nil, "multiple Direct processes claim this session; not attaching")
+        if ambiguous then
+          done(nil, ambiguous_message)
         else
-          done(matches[1], failure)
+          done(selected, failure)
         end
       end
     end)
