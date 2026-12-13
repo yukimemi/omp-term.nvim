@@ -601,6 +601,39 @@ local function from_sidebar(view)
   end
 end
 
+local function warn_external()
+  vim.notify("omp: session is running in another client; publish it via collab to attach", vim.log.levels.WARN)
+end
+
+local function open_external(view, entry)
+  local config = require("omp_term").config
+  if not config.deck and not config.deck_url then
+    return warn_external()
+  end
+  if view.opening then
+    return
+  end
+  view.opening = true
+  require("omp_term.deck").attach(config.deck_url, entry.session, function(show, err)
+    view.opening = false
+    if visible() ~= view or api.nvim_get_current_win() ~= view.win then
+      return
+    end
+    local selected = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+    if not selected or selected.key ~= entry.key then
+      return
+    end
+    if show then
+      from_sidebar(view)
+      show()
+    elseif err then
+      vim.notify("omp-deck: " .. err, vim.log.levels.WARN)
+    else
+      warn_external()
+    end
+  end)
+end
+
 local function open_row(view)
   local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
   if not entry then
@@ -619,7 +652,7 @@ local function open_row(view)
     from_sidebar(view)
     attach.join(entry.collab)
   elseif entry.external then
-    vim.notify("omp: session is running in another client; publish it via collab to attach", vim.log.levels.WARN)
+    open_external(view, entry)
   else
     local s = entry.session
     local _, paths, ids = running(local_items())

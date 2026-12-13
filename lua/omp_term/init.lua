@@ -19,6 +19,8 @@ local DEFAULT_POLL_INTERVAL = 10000
 ---@field sessions_dir string? override directory scanned for saved omp sessions
 ---@field sessions_limit integer maximum number of saved sessions in the sidebar
 ---@field sessions_poll_interval integer positive Collab polling interval in milliseconds (default 10000)
+---@field deck boolean discover same-user omp-deck listeners on this machine
+---@field deck_url string? trusted omp-deck HTTP(S) base URL; overrides local discovery
 ---@field persistent boolean run omp in a headless Neovim that outlives this one, so a console can be detached and reattached
 M.config = {
   exe = nil,
@@ -38,6 +40,8 @@ M.config = {
   sessions_dir = nil,
   sessions_limit = 100,
   sessions_poll_interval = DEFAULT_POLL_INTERVAL,
+  deck = false,
+  deck_url = nil,
   persistent = false,
 }
 

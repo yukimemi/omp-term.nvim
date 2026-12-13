@@ -86,13 +86,13 @@ even when no console is open. The next poll is scheduled after the previous one 
 longer) and failed polls double the delay, up to eight times `sessions_poll_interval`; a fast successful poll restores
 the configured interval.
 Enable automatic publishing with `omp config set collab.autoStart control` if needed.
-External sessions without Collab are detected using `omp session lease --json`; their status is `unknown`
-and they must be controlled from their original client. A Direct session that has not saved a transcript yet
-cannot be discovered this way.
+External sessions without Collab are detected using `omp session lease --json`; their status is `unknown`.
+Enable `deck = true` to open matching local omp-deck Direct sessions from here. A Direct session that has not saved a
+transcript yet cannot be discovered this way.
 
 | Key | Action |
 | --- | --- |
-| `<CR>` | Focus a running console, join an external Collab session, or resume a saved session |
+| `<CR>` | Focus a console, join a Collab host, open a matching deck Direct chat, or resume a saved session |
 | `n` | Start a new console |
 | `r` | Refresh the list |
 | `q` | Close the sidebar without stopping any console |
@@ -179,6 +179,21 @@ The join goes through the collab relay (`collab.relayUrl`, end-to-end encrypted)
 you can prompt, interrupt and answer its dialogs, but a shell omp opened in the host's own terminal stays there. Start
 omp with `:Omp` when you want that shell.
 
+### omp-deck Direct chat
+
+With `curl` on PATH and a deck build that supports local discovery, set `deck = true` to discover the deck on
+the same machine. For a specific or remote deck, set `deck_url` to its trusted dashboard base URL instead.
+Direct chat has the same write access as the browser. Pick its `external` row in `:OmpSessions` and press Enter.
+The browser and Neovim then use the
+same running conversation; neither attaches to the other's terminal or restarts omp. If the exact session
+ID is not found, or the deck is unreachable, the plugin will not try to resume the transcript.
+
+The Direct chat buffer shows conversation history and live replies. Press Enter to open the multiline prompt,
+then Enter in Normal mode or `<C-s>` to send. While omp is busy, text is queued as a follow-up.
+Use `<C-c>` in the chat to interrupt, or `q` to close a view without stopping omp. Without keymaps, use
+`:OmpDeckPrompt`, `:OmpDeckSend`, or `:OmpDeckAbort` in the corresponding buffer. Use the deck's browser chat
+for images, model picking and interactive dialogs.
+
 ## Configuration
 
 ```lua
@@ -200,6 +215,8 @@ require("omp_term").setup({
   sessions_dir = nil,         -- default: omp's active profile session directory
   sessions_limit = 100,       -- most recent saved sessions shown in the sidebar
   sessions_poll_interval = 10000, -- Collab polling interval in ms; positive integer (invalid values warn and use 10000)
+  deck = false,               -- true discovers local omp-deck listeners for Direct chat
+  deck_url = nil,             -- optional explicit URL, overriding local discovery
   persistent = false,         -- run omp in a background Neovim so consoles can detach (see Persistent sessions)
 })
 ```

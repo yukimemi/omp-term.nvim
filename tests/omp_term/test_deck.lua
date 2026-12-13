@@ -1,0 +1,249 @@
+local api, uv = vim.api, vim.uv
+local omp = require("omp_term")
+local test = require("mini.test")
+local eq = test.expect.equality
+local original = { config = omp.config, system = vim.system, notify = vim.notify, home = uv.os_homedir }
+local session = { id = "omp-session", name = "Direct conversation" }
+local selections =
+  { { id = "direct-other", sessionId = "omp-session-other" }, { id = "direct-target", sessionId = session.id } }
+local server, clients, frames, commands, notices, root, url, requests, switched, reject_prompt
+
+local function add(frame)
+  frames[#frames + 1] = frame
+end
+
+local function http(method, path, body)
+  requests[#requests + 1] = { method, path }
+  if method == "GET" and path == "/api/direct" then
+    return 200, vim.json.encode({ version = 1, sessions = selections })
+  end
+  if switched or not path:find("sessionId=" .. session.id, 1, true) then
+    return 404, "no such conversation"
+  end
+  if method == "GET" and path:find("/api/direct/direct-target/events?", 1, true) == 1 then
+    local after = tonumber(path:match("after=(%d+)"))
+    local next_frames = {}
+    for i = after + 1, #frames do
+      next_frames[#next_frames + 1] = frames[i]
+    end
+    return 200, vim.json.encode({ cursor = #frames, frames = next_frames, alive = true, ready = true })
+  end
+  if method == "POST" and path:find("/api/direct/direct-target/command?", 1, true) == 1 then
+    local command = vim.json.decode(body)
+    commands[#commands + 1] = command
+    local response = { type = "response", id = command.id, success = true }
+    if command.type == "get_messages" then
+      response.data = { messages = { { role = "assistant", content = "Earlier answer", timestamp = 1 } } }
+    elseif command.type == "prompt" and reject_prompt then
+      response.success, response.error = false, "Prompt rejected"
+    end
+    add(response)
+    return 202, ""
+  end
+  return 404, "unexpected path"
+end
+
+local function listen()
+  server = uv.new_tcp()
+  assert(server:bind("127.0.0.1", 0))
+  local address = assert(server:getsockname())
+  assert(server:listen(16, function(err)
+    assert(not err, err)
+    local client = uv.new_tcp()
+    assert(server:accept(client))
+    clients[client] = true
+    local received = ""
+    client:read_start(function(read_err, chunk)
+      assert(not read_err, read_err)
+      if not chunk then
+        return
+      end
+      received = received .. chunk
+      local header, body = received:match("^(.-)\r\n\r\n(.*)$")
+      if not header or #body < (tonumber(header:lower():match("content%-length: (%d+)")) or 0) then
+        return
+      end
+      client:read_stop()
+      vim.schedule(function()
+        local method, path = assert(header:match("^(%u+) (%S+)"))
+        local code, payload = http(method, path, body)
+        client:write(
+          ("HTTP/1.1 %d OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"):format(code, #payload, payload),
+          function()
+            clients[client] = nil
+            client:close()
+          end
+        )
+      end)
+    end)
+  end))
+  return "http://127.0.0.1:" .. address.port
+end
+
+local function wait_for(predicate)
+  assert(vim.wait(4000, predicate, 10), "timed out; last notice: " .. tostring(notices[#notices]))
+end
+
+local function text(buf)
+  return table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+end
+
+local function key(keys)
+  api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
+end
+
+local function sidebar()
+  vim.cmd.OmpSessions()
+  wait_for(function()
+    return text(0):find("● " .. session.name, 1, true)
+  end)
+  for line, value in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
+    if value == "● " .. session.name then
+      api.nvim_win_set_cursor(0, { line, 0 })
+      return api.nvim_get_current_win()
+    end
+  end
+end
+
+local T = test.new_set({
+  hooks = {
+    pre_case = function()
+      clients, frames, commands, notices, requests = {}, {}, {}, {}, {}
+      switched, reject_prompt = false, false
+      while #selections > 2 do
+        table.remove(selections)
+      end
+      url = listen()
+      root = vim.fn.tempname()
+      vim.fn.mkdir(root, "p")
+      local listeners = vim.fs.joinpath(root, ".omp-deck", "listeners")
+      vim.fn.mkdir(listeners, "p")
+      vim.fn.writefile({ url }, vim.fs.joinpath(listeners, vim.fn.getpid() .. "-test.url"))
+      uv.os_homedir = function()
+        return root
+      end
+      local header = vim.json.encode({ id = session.id, cwd = root, type = "session", title = session.name })
+      vim.fn.writefile({ header, '{"type":"message"}' }, vim.fs.joinpath(root, "date_" .. session.id .. ".jsonl"))
+      omp.config = vim.deepcopy(original.config)
+      omp.setup({ exe = "test-omp", opener = "enew", sessions_dir = root })
+      vim.system = function(args, opts, callback)
+        if args[1] ~= "test-omp" then
+          return original.system(args, opts, callback)
+        end
+        if args[2] == "collab" then
+          callback({ code = 0, stdout = '{"hosts":[]}' })
+        elseif args[2] == "session" and args[3] == "lease" then
+          callback({ code = 0, stdout = vim.json.encode({ held = { session.id }, unknown = {} }) })
+        else
+          error("unexpected omp launch: " .. vim.inspect(args))
+        end
+      end
+      vim.notify = function(message)
+        notices[#notices + 1] = message
+      end
+      vim.g.loaded_omp_term = nil
+      vim.cmd("runtime plugin/omp_term.lua")
+    end,
+    post_case = function()
+      vim.cmd("silent! only! | enew!")
+      for _, buf in ipairs(api.nvim_list_bufs()) do
+        if api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype:match("^omp%-deck") then
+          api.nvim_buf_delete(buf, { force = true })
+        end
+      end
+      if not server:is_closing() then
+        server:close()
+      end
+      for client in pairs(clients) do
+        if not client:is_closing() then
+          client:close()
+        end
+      end
+      omp.config, vim.system, vim.notify = original.config, original.system, original.notify
+      uv.os_homedir = original.home
+      vim.fn.delete(root, "rf")
+    end,
+  },
+})
+
+T["opens the exact live Direct conversation, keeps a rejected draft, and displays live replies"] = function()
+  omp.setup({ deck = true })
+  local side = sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  local chat = api.nvim_get_current_buf()
+  key("<CR>")
+  eq(vim.bo.filetype, "omp-deck-prompt")
+  local draft = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(draft, 0, -1, false, { "日本語", "Second line" })
+  reject_prompt = true
+  key("<CR>")
+  wait_for(function()
+    return (notices[#notices] or ""):find("Prompt rejected", 1, true)
+  end)
+  eq(text(draft), "日本語\nSecond line")
+  reject_prompt = false
+  key("<C-s>")
+  wait_for(function()
+    return text(draft) == ""
+  end)
+  eq(commands[#commands].message, "日本語\nSecond line")
+  add({ type = "agent_start" })
+  add({
+    type = "message_update",
+    message = { role = "assistant" },
+    assistantMessageEvent = { type = "text_delta", delta = "Live" },
+  })
+  wait_for(function()
+    return text(chat):find("Live", 1, true)
+  end)
+  add({ type = "message_end", message = { role = "assistant", timestamp = 2, content = "Live answer" } })
+  wait_for(function()
+    return text(chat):find("Live answer", 1, true)
+  end)
+  eq(select(2, text(chat):gsub("Live", "")), 1)
+  key("q")
+  api.nvim_set_current_win(side)
+  key("<CR>")
+  wait_for(function()
+    return api.nvim_get_current_buf() == chat
+  end)
+  switched = true
+  wait_for(function()
+    return text(chat):find("deck changed conversations", 1, true)
+  end)
+end
+
+T["keeps the sidebar open without resuming when disabled, ambiguous, or unreachable"] = function()
+  local side = sidebar()
+  omp.config.deck_url = nil
+  key("<CR>")
+  eq(#requests, 0)
+  eq(notices[1]:find("running in another client", 1, true) ~= nil, true)
+  omp.config.deck_url = url
+  local target = table.remove(selections)
+  key("<CR>")
+  wait_for(function()
+    return #notices == 2
+  end)
+  eq(notices[2]:find("running in another client", 1, true) ~= nil, true)
+  selections[2] = target
+  selections[3] = { id = "direct-duplicate", sessionId = session.id }
+  key("<CR>")
+  wait_for(function()
+    return #notices == 3
+  end)
+  eq(notices[3]:find("multiple Direct processes", 1, true) ~= nil, true)
+  server:close()
+  key("<CR>")
+  wait_for(function()
+    return #notices == 4
+  end)
+  eq(notices[4]:find("cannot connect", 1, true) ~= nil, true)
+  eq(api.nvim_get_current_win(), side)
+  eq(#commands, 0)
+end
+
+return T

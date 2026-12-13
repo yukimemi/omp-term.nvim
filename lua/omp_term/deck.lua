@@ -1,0 +1,566 @@
+local M = {}
+local api = vim.api
+local chats = {}
+local prefix = ("nvim-%d-%s-"):format(vim.fn.getpid(), vim.uv.hrtime())
+local serial = 0
+
+local function request(url, command, done)
+  local curl = vim.fn.exepath(vim.fn.has("win32") == 1 and "curl.exe" or "curl")
+  if curl == "" then
+    return done(nil, "curl is required")
+  end
+  local args = {
+    curl,
+    "--disable",
+    "--silent",
+    "--show-error",
+    "--proto",
+    "=http,https",
+    "--max-time",
+    "5",
+    "--write-out",
+    "\n%{http_code}",
+  }
+  if command then
+    vim.list_extend(args, { "--header", "Content-Type: application/json", "--data-binary", "@-" })
+  end
+  vim.list_extend(args, { "--url", url })
+  local ok, err = pcall(
+    vim.system,
+    args,
+    { stdin = command and vim.json.encode(command), text = true, timeout = 6000 },
+    function(res)
+      vim.schedule(function()
+        local body, code = (res.stdout or ""):match("^(.*)\n(%d%d%d)$")
+        if res.code ~= 0 or not code then
+          done(nil, vim.trim(res.stderr or "") ~= "" and vim.trim(res.stderr) or "connection failed")
+        else
+          done(tonumber(code), vim.trim(body))
+        end
+      end)
+    end
+  )
+  if not ok then
+    done(nil, tostring(err))
+  end
+end
+
+local function decode(text)
+  local ok, value = pcall(vim.json.decode, text)
+  return ok and type(value) == "table" and value or nil
+end
+
+local function notify(text)
+  vim.notify("omp-deck: " .. text, vim.log.levels.WARN)
+end
+
+local function status(c, text)
+  if c.status ~= text then
+    c.status = text
+    vim.bo[c.buf].modifiable = true
+    api.nvim_buf_set_lines(c.buf, 0, 1, false, { "Direct · " .. c.title .. " · " .. text:gsub("[\r\n]+", " ") })
+    vim.bo[c.buf].modifiable = false
+  end
+end
+
+local function render(c, lines, first)
+  local last = api.nvim_buf_line_count(c.buf)
+  local follow = {}
+  for _, win in ipairs(vim.fn.win_findbuf(c.buf)) do
+    if api.nvim_win_get_cursor(win)[1] == last then
+      follow[#follow + 1] = win
+    end
+  end
+  vim.bo[c.buf].modifiable = true
+  api.nvim_buf_set_lines(c.buf, first, -1, false, lines)
+  vim.bo[c.buf].modifiable = false
+  last = api.nvim_buf_line_count(c.buf)
+  for _, win in ipairs(follow) do
+    api.nvim_win_set_cursor(win, { last, 0 })
+  end
+end
+
+local function message_text(message)
+  local content = message.content
+  if type(content) == "string" then
+    return content
+  end
+  local chunks = {}
+  for _, part in ipairs(type(content) == "table" and content or {}) do
+    if type(part) == "table" and part.type == "text" and type(part.text) == "string" then
+      chunks[#chunks + 1] = part.text
+    elseif type(part) == "table" and part.type == "image" then
+      chunks[#chunks + 1] = "[Image]"
+    end
+  end
+  if type(message.errorMessage) == "string" then
+    chunks[#chunks + 1] = message.errorMessage
+  end
+  return table.concat(chunks, "\n")
+end
+
+local function lines_for(role, text)
+  if text == "" then
+    return {}
+  end
+  local lines = { role == "user" and "## You" or "## Assistant", "" }
+  vim.list_extend(lines, vim.split(text:gsub("\r\n", "\n"), "\n", { plain = true }))
+  lines[#lines + 1] = ""
+  return lines
+end
+
+local function conversation_message(m)
+  return type(m) == "table" and (m.role == "user" or m.role == "assistant")
+end
+
+local function seen(c, m, text)
+  if type(m.timestamp) ~= "number" then
+    return false
+  end
+  local key = m.role .. ":" .. m.timestamp
+  local texts = c.seen[key]
+  if not texts then
+    c.seen[key] = { [text] = true }
+    return false
+  end
+  local duplicate = texts[text]
+  texts[text] = true
+  return duplicate
+end
+
+local function replace_history(c, messages)
+  local lines = {}
+  c.seen = {}
+  for _, message in ipairs(messages) do
+    if conversation_message(message) then
+      local text = message_text(message)
+      vim.list_extend(lines, lines_for(message.role, text))
+      seen(c, message, text)
+    end
+  end
+  render(c, lines, 2)
+  c.tail, c.partial = 2 + #lines, nil
+  c.loaded = true
+end
+
+local function send(c, command, done, timeout)
+  serial = serial + 1
+  local id = prefix .. serial
+  command.id = id
+  local pending = { done = done, until_ms = vim.uv.now() + timeout }
+  c.pending[id] = pending
+  if command.type == "prompt" then
+    c.prompts[id] = true
+  end
+  request(c.url .. "/command?" .. c.query, command, function(code, body)
+    if api.nvim_buf_is_valid(c.buf) and c.pending[id] == pending and code ~= 202 then
+      c.pending[id], c.prompts[id] = nil, nil
+      done(nil, code and ("HTTP " .. code .. ": " .. body) or (body .. "; delivery not confirmed"))
+    end
+  end)
+end
+
+local function load_history(c)
+  c.loading = true
+  local function finish(messages)
+    c.loading = false
+    if messages then
+      replace_history(c, messages)
+      c.reload_at = nil
+    else
+      c.reload_at = vim.uv.now() + 3000
+    end
+  end
+  local messages, cursors = {}, {}
+  local function page(cursor)
+    send(c, { type = "get_messages_page", limit = 100, cursor = cursor }, function(data)
+      if not data or not vim.islist(data.messages) then
+        return finish()
+      end
+      vim.list_extend(messages, data.messages)
+      local next_cursor = data.nextCursor
+      if type(next_cursor) ~= "string" then
+        finish(messages)
+      elseif cursors[next_cursor] then
+        finish()
+      else
+        cursors[next_cursor] = true
+        page(next_cursor)
+      end
+    end, 12000)
+  end
+  send(c, { type = "get_messages" }, function(data)
+    if data and vim.islist(data.messages) then
+      finish(data.messages)
+    elseif c.ready and not c.ended then
+      page()
+    else
+      finish()
+    end
+  end, 12000)
+end
+
+local function event(c, frame)
+  local kind, id = frame.type, frame.id
+  if kind == "response" and type(id) == "string" and c.pending[id] then
+    local pending = c.pending[id]
+    c.pending[id] = nil
+    if frame.success then
+      pending.done(type(frame.data) == "table" and frame.data or {})
+    else
+      c.prompts[id] = nil
+      pending.done(nil, type(frame.error) == "string" and frame.error or "omp rejected the command")
+    end
+  elseif kind == "prompt_result" and type(id) == "string" and c.prompts[id] then
+    if frame.status == "aborted" or frame.status == "error" then
+      local err = type(frame.error) == "table" and frame.error.message or frame.error
+      notify(type(err) == "string" and err or "prompt " .. frame.status)
+    end
+    c.prompts[id] = nil
+  elseif kind == "extension_ui_request" and frame.method ~= "cancel" and frame.method ~= "notify" then
+    c.dialog = true
+  elseif kind == "agent_start" then
+    c.busy = true
+  elseif kind == "agent_end" or kind == "session_settled" then
+    c.busy, c.dialog = false, false
+    if c.reload_at then
+      c.reload_at = 0
+    end
+  elseif c.loaded and conversation_message(frame.message) then
+    local message = frame.message
+    if kind == "message_end" then
+      local text = message_text(message)
+      local lines = seen(c, message, text) and {} or lines_for(message.role, text)
+      render(c, lines, c.tail)
+      c.tail = c.tail + #lines
+      c.partial = nil
+    elseif message.role == "assistant" and (kind == "message_start" or kind == "message_update") then
+      local delta = frame.assistantMessageEvent
+      local snapshot = message.content and message or (delta and delta.partial)
+      if kind == "message_start" then
+        c.partial = {}
+      end
+      if snapshot and snapshot.content then
+        local text = message_text(snapshot)
+        c.partial = { text }
+        render(c, lines_for("assistant", text), c.tail)
+      elseif delta and delta.type == "text_delta" and type(delta.delta) == "string" then
+        c.partial = c.partial or {}
+        c.partial[#c.partial + 1] = delta.delta
+        render(c, lines_for("assistant", table.concat(c.partial)), c.tail)
+      end
+    end
+  end
+end
+
+local function poll(c)
+  if c.polling or c.ended or not api.nvim_buf_is_valid(c.buf) or #vim.fn.win_findbuf(c.buf) == 0 then
+    return
+  end
+  c.polling = true
+  request(c.url .. "/events?" .. c.query .. "&after=" .. (c.cursor or 0), nil, function(code, body)
+    if not api.nvim_buf_is_valid(c.buf) then
+      return
+    end
+    c.polling = false
+    local data = code == 200 and decode(body) or nil
+    local expired = {}
+    for id, pending in pairs(c.pending) do
+      if vim.uv.now() >= pending.until_ms then
+        expired[#expired + 1] = id
+      end
+    end
+    if data and type(data.cursor) == "number" and vim.islist(data.frames) then
+      c.ready = data.ready == true and data.alive == true
+      local replay = c.cursor == nil or data.reset
+      c.cursor = data.cursor
+      if replay then
+        c.reload_at, c.dialog = 0, false
+      end
+      for _, frame in ipairs(data.frames) do
+        if
+          not replay
+          or frame.type == "response"
+          or frame.type == "prompt_result"
+          or frame.type == "extension_ui_request"
+        then
+          event(c, frame)
+        end
+      end
+      c.ended = data.alive ~= true
+      if c.ended then
+        status(c, type(data.error) == "string" and data.error or "session ended")
+      else
+        status(
+          c,
+          c.dialog and "answer the pending dialog in the deck Web Chat"
+            or not c.ready and "starting…"
+            or c.loading and "loading history…"
+            or c.reload_at and c.reload_at > 0 and "history unavailable; retrying…"
+            or c.busy and "working…"
+            or "connected"
+        )
+      end
+    elseif code == 404 then
+      c.ready, c.ended = false, true
+      status(c, "session ended or the deck changed conversations")
+    else
+      c.ready = false
+      status(
+        c,
+        code == 409 and "the deck is changing conversations…"
+          or "connection error: " .. (code and ("HTTP " .. code) or body)
+      )
+    end
+    if c.ended then
+      expired = vim.tbl_keys(c.pending)
+    end
+    for _, id in ipairs(expired) do
+      local pending = c.pending[id]
+      if pending then
+        c.pending[id], c.prompts[id] = nil, nil
+        pending.done(nil, "delivery not confirmed; check the conversation before retrying")
+      end
+    end
+    if c.ready and not c.loading and c.reload_at and vim.uv.now() >= c.reload_at then
+      load_history(c)
+    end
+    if not c.ended and not c.polling then
+      c.timer = vim.defer_fn(function()
+        c.timer = nil
+        poll(c)
+      end, c.ready and (c.busy or next(c.pending) ~= nil) and 350 or 1000)
+    end
+  end)
+end
+
+local function scratch(filetype)
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "hide"
+  vim.bo[buf].filetype = filetype
+  return buf
+end
+
+local function show_prompt(c)
+  for _, win in ipairs(vim.fn.win_findbuf(c.draft)) do
+    if api.nvim_win_get_tabpage(win) == api.nvim_get_current_tabpage() then
+      api.nvim_set_current_win(win)
+      return
+    end
+  end
+  vim.cmd("belowright " .. require("omp_term").config.prompt_height .. "split")
+  c.prompt_win = api.nvim_get_current_win()
+  api.nvim_win_set_buf(c.prompt_win, c.draft)
+end
+
+local function submit(c)
+  if not c.ready or #vim.fn.win_findbuf(c.buf) == 0 then
+    return notify("Direct chat is not connected")
+  end
+  if c.submitting then
+    return notify("waiting for the previous prompt to be acknowledged")
+  end
+  local text = table.concat(api.nvim_buf_get_lines(c.draft, 0, -1, false), "\n")
+  if not text:find("%S") then
+    return
+  end
+  local tick = api.nvim_buf_get_changedtick(c.draft)
+  c.submitting = true
+  send(c, { type = "prompt", message = text, streamingBehavior = "followUp" }, function(data, err)
+    c.submitting = false
+    if not data then
+      notify(err)
+    elseif api.nvim_buf_is_valid(c.draft) and api.nvim_buf_get_changedtick(c.draft) == tick then
+      api.nvim_buf_set_lines(c.draft, 0, -1, false, {})
+    end
+  end, 30000)
+end
+
+local function open(url, id, session)
+  local target = url .. "/api/direct/" .. vim.uri_encode(id, "rfc3986")
+  local key = target .. "?sessionId=" .. session.id
+  local c = chats[key]
+  if not c or c.ended then
+    c = {
+      url = target,
+      query = "sessionId=" .. vim.uri_encode(session.id, "rfc3986"),
+      title = session.name,
+      buf = scratch("omp-deck"),
+      draft = scratch("omp-deck-prompt"),
+      pending = {},
+      prompts = {},
+      tail = 2,
+      reload_at = 0,
+    }
+    chats[key] = c
+    api.nvim_buf_set_lines(c.buf, 0, -1, false, { "", "" })
+    status(c, "connecting…")
+    local function command(buf, name, fn)
+      api.nvim_buf_create_user_command(buf, name, fn, {})
+    end
+    local function prompt()
+      show_prompt(c)
+    end
+    local function save()
+      submit(c)
+    end
+    local function abort()
+      if not c.ready then
+        return notify("Direct chat is not connected")
+      end
+      send(c, { type = "abort" }, function(_, err)
+        if err then
+          notify(err)
+        end
+      end, 12000)
+    end
+    local function hide()
+      if #api.nvim_tabpage_list_wins(0) == 1 then
+        vim.cmd("enew")
+      else
+        vim.cmd("hide")
+      end
+    end
+    command(c.buf, "OmpDeckPrompt", prompt)
+    command(c.buf, "OmpDeckAbort", abort)
+    command(c.draft, "OmpDeckSend", save)
+    if require("omp_term").config.keymaps then
+      vim.keymap.set("n", "<CR>", prompt, { buffer = c.buf })
+      vim.keymap.set("n", "<C-c>", abort, { buffer = c.buf })
+      vim.keymap.set("n", "q", hide, { buffer = c.buf })
+      vim.keymap.set("n", "<CR>", save, { buffer = c.draft })
+      vim.keymap.set({ "n", "i" }, "<C-s>", save, { buffer = c.draft })
+      vim.keymap.set("n", "q", hide, { buffer = c.draft })
+    end
+    api.nvim_create_autocmd("BufWinEnter", {
+      buffer = c.buf,
+      callback = function()
+        if not c.timer then
+          poll(c)
+        end
+      end,
+    })
+    api.nvim_create_autocmd("BufWinLeave", {
+      buffer = c.buf,
+      callback = function()
+        vim.schedule(function()
+          local win = c.prompt_win
+          if
+            win
+            and api.nvim_win_is_valid(win)
+            and api.nvim_win_get_buf(win) == c.draft
+            and #vim.fn.win_findbuf(c.buf) == 0
+          then
+            if #api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win)) == 1 then
+              api.nvim_win_call(win, function()
+                vim.cmd("enew")
+              end)
+            else
+              api.nvim_win_hide(win)
+            end
+          end
+        end)
+      end,
+    })
+    api.nvim_create_autocmd("BufWipeout", {
+      buffer = c.buf,
+      once = true,
+      callback = function()
+        if chats[key] == c then
+          chats[key] = nil
+        end
+        vim.schedule(function()
+          if api.nvim_buf_is_valid(c.draft) then
+            api.nvim_buf_delete(c.draft, { force = true })
+          end
+        end)
+      end,
+    })
+  end
+  local wins = vim.fn.win_findbuf(c.buf)
+  if wins[1] then
+    api.nvim_set_current_win(wins[1])
+  else
+    vim.cmd(require("omp_term").config.opener)
+    api.nvim_win_set_buf(0, c.buf)
+    api.nvim_win_set_cursor(0, { api.nvim_buf_line_count(c.buf), 0 })
+  end
+  if not c.timer then
+    poll(c)
+  end
+end
+
+local function lookup(url, session, done)
+  if type(url) ~= "string" or not url:match("^https?://[^/%s]+") or url:find("[%s?#]") then
+    return done(nil, "deck_url must be an HTTP(S) base URL")
+  end
+  url = url:gsub("/+$", "")
+  request(url .. "/api/direct", nil, function(code, body)
+    if code ~= 200 then
+      local err = code == 405 and "Direct discovery is unavailable; update omp-deck"
+        or "cannot connect to " .. url .. ": " .. (code and ("HTTP " .. code) or body)
+      return done(nil, err)
+    end
+    local data = decode(body)
+    if not data or data.version ~= 1 or not vim.islist(data.sessions) then
+      return done(nil, "unsupported Direct discovery response")
+    end
+    local match
+    for _, entry in ipairs(data.sessions) do
+      if type(entry) == "table" and entry.sessionId == session.id and type(entry.id) == "string" and entry.id ~= "" then
+        if match then
+          return done(nil, "multiple Direct processes claim this session; not attaching")
+        end
+        match = entry.id
+      end
+    end
+    if not match then
+      return done()
+    end
+    done(function()
+      open(url, match, session)
+    end)
+  end)
+end
+
+function M.attach(url, session, done)
+  if url then
+    return lookup(url, session, done)
+  end
+  local home = vim.uv.os_homedir()
+  local urls = {}
+  if home then
+    for _, file in ipairs(vim.fn.globpath(vim.fs.joinpath(home, ".omp-deck", "listeners"), "*.url", false, true)) do
+      local pid = tonumber(vim.fs.basename(file):match("^(%d+)%-"))
+      if pid and vim.uv.kill(pid, 0) then
+        local ok, lines = pcall(vim.fn.readfile, file, "", 1)
+        if ok and lines[1] and lines[1]:match("^http://.-:%d+$") then
+          urls[lines[1]] = true
+        end
+      end
+    end
+  end
+  local remaining = vim.tbl_count(urls)
+  if remaining == 0 then
+    return done()
+  end
+  local matches, failure = {}, nil
+  for endpoint in pairs(urls) do
+    lookup(endpoint, session, function(show, err)
+      if show then
+        matches[#matches + 1] = show
+      end
+      failure = failure or err
+      remaining = remaining - 1
+      if remaining == 0 then
+        if #matches > 1 then
+          done(nil, "multiple Direct processes claim this session; not attaching")
+        else
+          done(matches[1], failure)
+        end
+      end
+    end)
+  end
+end
+
+return M
