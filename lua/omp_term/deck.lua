@@ -153,7 +153,7 @@ local function send(c, command, done, timeout)
     c.prompts[id] = true
   end
   request(c.url .. "/command?" .. c.query, command, function(code, body)
-    if api.nvim_buf_is_valid(c.buf) and c.pending[id] == pending and code ~= 202 then
+    if not c.closed and c.pending[id] == pending and code ~= 202 then
       c.pending[id], c.prompts[id] = nil, nil
       done(nil, code and ("HTTP " .. code .. ": " .. body) or (body .. "; delivery not confirmed"))
     end
@@ -217,7 +217,9 @@ local function event(c, frame)
       notify(type(err) == "string" and err or "prompt " .. frame.status)
     end
     c.prompts[id] = nil
-  elseif kind == "extension_ui_request" and frame.method ~= "cancel" and frame.method ~= "notify" then
+  elseif kind == "extension_ui_request" and frame.method == "cancel" then
+    c.dialog = false
+  elseif kind == "extension_ui_request" and frame.method ~= "notify" then
     c.dialog = true
   elseif kind == "agent_start" then
     c.busy = true
@@ -254,12 +256,12 @@ local function event(c, frame)
 end
 
 local function poll(c)
-  if c.polling or c.ended or not api.nvim_buf_is_valid(c.buf) or #vim.fn.win_findbuf(c.buf) == 0 then
+  if c.polling or c.ended or c.closed or #vim.fn.win_findbuf(c.buf) == 0 then
     return
   end
   c.polling = true
   request(c.url .. "/events?" .. c.query .. "&after=" .. (c.cursor or 0), nil, function(code, body)
-    if not api.nvim_buf_is_valid(c.buf) then
+    if c.closed then
       return
     end
     c.polling = false
@@ -275,17 +277,12 @@ local function poll(c)
       local replay = c.cursor == nil or data.reset
       c.cursor = data.cursor
       if replay then
-        c.reload_at, c.dialog = 0, false
+        -- Rebuild busy / dialog state from the replayed frames; message frames are
+        -- skipped while not loaded, and the history reload renders the transcript.
+        c.loaded, c.busy, c.dialog, c.partial, c.reload_at = false, false, false, nil, 0
       end
       for _, frame in ipairs(data.frames) do
-        if
-          not replay
-          or frame.type == "response"
-          or frame.type == "prompt_result"
-          or frame.type == "extension_ui_request"
-        then
-          event(c, frame)
-        end
+        event(c, frame)
       end
       c.ended = data.alive ~= true
       if c.ended then
@@ -334,6 +331,10 @@ local function poll(c)
   end)
 end
 
+local function live(buf)
+  return api.nvim_buf_is_loaded(buf)
+end
+
 local function scratch(filetype)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "hide"
@@ -342,6 +343,7 @@ local function scratch(filetype)
 end
 
 local function show_prompt(c)
+  c.ensure_draft()
   for _, win in ipairs(vim.fn.win_findbuf(c.draft)) do
     if api.nvim_win_get_tabpage(win) == api.nvim_get_current_tabpage() then
       api.nvim_set_current_win(win)
@@ -370,7 +372,7 @@ local function submit(c)
     c.submitting = false
     if not data then
       notify(err)
-    elseif api.nvim_buf_is_valid(c.draft) and api.nvim_buf_get_changedtick(c.draft) == tick then
+    elseif live(c.draft) and api.nvim_buf_get_changedtick(c.draft) == tick then
       api.nvim_buf_set_lines(c.draft, 0, -1, false, {})
     end
   end, 30000)
@@ -386,7 +388,6 @@ local function open(url, id, session)
       query = "sessionId=" .. vim.uri_encode(session.id, "rfc3986"),
       title = session.name,
       buf = scratch("omp-deck"),
-      draft = scratch("omp-deck-prompt"),
       pending = {},
       prompts = {},
       tail = 2,
@@ -421,16 +422,29 @@ local function open(url, id, session)
         vim.cmd("hide")
       end
     end
+    -- The draft can be deleted on its own (:bdelete / :bwipeout); recreate it on demand.
+    function c.ensure_draft()
+      if c.draft and live(c.draft) then
+        return
+      end
+      if c.draft and api.nvim_buf_is_valid(c.draft) then
+        api.nvim_buf_delete(c.draft, { force = true })
+      end
+      c.draft = scratch("omp-deck-prompt")
+      command(c.draft, "OmpDeckSend", save)
+      if require("omp_term").config.keymaps then
+        vim.keymap.set("n", "<CR>", save, { buffer = c.draft })
+        vim.keymap.set({ "n", "i" }, "<C-s>", save, { buffer = c.draft })
+        vim.keymap.set("n", "q", hide, { buffer = c.draft })
+      end
+    end
+    c.ensure_draft()
     command(c.buf, "OmpDeckPrompt", prompt)
     command(c.buf, "OmpDeckAbort", abort)
-    command(c.draft, "OmpDeckSend", save)
     if require("omp_term").config.keymaps then
       vim.keymap.set("n", "<CR>", prompt, { buffer = c.buf })
       vim.keymap.set("n", "<C-c>", abort, { buffer = c.buf })
       vim.keymap.set("n", "q", hide, { buffer = c.buf })
-      vim.keymap.set("n", "<CR>", save, { buffer = c.draft })
-      vim.keymap.set({ "n", "i" }, "<C-s>", save, { buffer = c.draft })
-      vim.keymap.set("n", "q", hide, { buffer = c.draft })
     end
     api.nvim_create_autocmd("BufWinEnter", {
       buffer = c.buf,
@@ -462,14 +476,20 @@ local function open(url, id, session)
         end)
       end,
     })
-    api.nvim_create_autocmd("BufWipeout", {
+    -- :bdelete unloads the nofile buffer (its lines are gone) without wiping it, so
+    -- evict on unload too; bufhidden=hide never unloads it on its own.
+    api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
       buffer = c.buf,
       once = true,
       callback = function()
+        c.closed = true
         if chats[key] == c then
           chats[key] = nil
         end
         vim.schedule(function()
+          if api.nvim_buf_is_valid(c.buf) and not live(c.buf) then
+            api.nvim_buf_delete(c.buf, { force = true })
+          end
           if api.nvim_buf_is_valid(c.draft) then
             api.nvim_buf_delete(c.draft, { force = true })
           end
