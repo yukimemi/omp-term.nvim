@@ -204,6 +204,7 @@ require("omp_term").setup({
   submit_delay = 30,          -- ms between the pasted text and Enter
   bracketed_paste = true,
   checktime = true,           -- reload files omp edited when focus returns
+  neovide_redraw = false,      -- try an extra screen redraw when a visible console updates in Neovide
   keymaps = true,             -- console and prompt buffer-local keymaps
   interrupt_key = "<Esc>",    -- what the prompt's <C-c> sends; match omp's app.interrupt
   terminal_normal = nil,      -- extra key to leave Terminal mode, e.g. "<Esc><Esc>"
@@ -220,6 +221,12 @@ require("omp_term").setup({
   persistent = false,         -- run omp in a background Neovim so consoles can detach (see Persistent sessions)
 })
 ```
+
+If console lines sometimes look duplicated or stale in Neovide, try `neovide_redraw = true` before opening
+the console. It batches console output, scroll, and focus events into an extra `:redraw!` at most once every
+250 ms while an omp console is visible in the current tab, even when the prompt has focus. It does not
+reload buffers, move focus, or restart omp, and has no effect outside Neovide. It cannot detect whether
+Neovide actually rendered a frame incorrectly.
 
 ## Lua API
 
