@@ -21,6 +21,7 @@ local consoles = {}
 local last_buf
 local augroup
 local watcher
+local redraw_pending = false
 
 local function changed()
   local sidebar = package.loaded["omp_term.sidebar"]
@@ -145,11 +146,48 @@ local function sync_size(c)
   pcall(vim.rpcnotify, c.rpc, "nvim_exec_lua", "return _G.omp_term_resize(...)", { w, h })
 end
 
+local function neovide_redraw_enabled()
+  return cfg().neovide_redraw and vim.g.neovide
+end
+
+local function has_visible_console(buf)
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local shown = vim.api.nvim_win_get_buf(win)
+    if (not buf or shown == buf) and consoles[shown] and not vim.api.nvim_win_get_config(win).hide then
+      return true
+    end
+  end
+  return false
+end
+
+-- Neovide's pixels aren't observable from Lua. Repaint in batches rather than reloading a buffer
+-- or forcing a redraw for every terminal write.
+local function queue_redraw(buf)
+  if redraw_pending or not neovide_redraw_enabled() or not has_visible_console(buf) then
+    return
+  end
+  redraw_pending = true
+  vim.defer_fn(function()
+    redraw_pending = false
+    if neovide_redraw_enabled() and has_visible_console() and vim.fn.mode() ~= "r" then
+      vim.cmd("redraw!")
+    end
+  end, 250)
+end
+
 local function ensure_autocmds()
   if augroup then
     return
   end
   augroup = vim.api.nvim_create_augroup("omp_term", { clear = true })
+  if vim.g.neovide then
+    vim.api.nvim_create_autocmd({ "BufWinEnter", "TabEnter", "WinScrolled", "FocusGained" }, {
+      group = augroup,
+      callback = function()
+        queue_redraw()
+      end,
+    })
+  end
   vim.api.nvim_create_autocmd({ "FocusGained", "TermLeave", "BufEnter" }, {
     group = augroup,
     callback = function()
@@ -342,6 +380,14 @@ end
 local function register(c)
   consoles[c.buf] = c
   last_buf = c.buf
+  if neovide_redraw_enabled() then
+    vim.api.nvim_buf_attach(c.buf, false, {
+      on_lines = function(_, buf)
+        queue_redraw(buf)
+      end,
+    })
+    queue_redraw(c.buf)
+  end
   changed()
   set_keymaps(c)
   vim.cmd("startinsert")
