@@ -180,6 +180,27 @@ local function ensure_autocmds()
     return
   end
   augroup = vim.api.nvim_create_augroup("omp_term", { clear = true })
+  -- The gutter can grow during redraw without firing WinResized. A wider PTY then makes
+  -- in-place updates wrap into scrollback. Measure after the status column has been drawn.
+  local drawn = {}
+  vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace("omp_term_resize"), {
+    on_start = function()
+      return next(consoles) ~= nil
+    end,
+    on_win = function(_, _, buf)
+      local c = consoles[buf]
+      if c and c.host then
+        drawn[buf] = c
+      end
+      return false
+    end,
+    on_end = function()
+      for buf, c in pairs(drawn) do
+        drawn[buf] = nil
+        sync_size(c)
+      end
+    end,
+  })
   if vim.g.neovide then
     vim.api.nvim_create_autocmd({ "BufWinEnter", "TabEnter", "WinScrolled", "FocusGained" }, {
       group = augroup,
