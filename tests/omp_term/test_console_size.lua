@@ -21,7 +21,10 @@ local state, host
 local T = test.new_set({
   hooks = {
     pre_case = function()
-      state, host = vim.fn.tempname(), nil
+      -- host.lua puts its Unix socket under XDG_STATE_HOME; macOS's long $TMPDIR would push
+      -- that path past the 104-byte sun_path limit, so use a short directory under /tmp.
+      state = vim.fn.has("win32") == 1 and vim.fn.tempname() or assert(uv.fs_mkdtemp("/tmp/omp-XXXXXX"))
+      host = nil
       child.start()
     end,
     post_case = function()
