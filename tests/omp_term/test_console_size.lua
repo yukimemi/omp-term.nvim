@@ -119,6 +119,32 @@ T["persistent PTY fits the gutter without widening on a ConPTY repaint"] = funct
   child.cmd("setlocal statuscolumn=")
   child.cmd("redraw!")
   expect_width(width + 4)
+
+  local float = child.lua(
+    [[
+    local buf, width = ...
+    vim.wo.statuscolumn = "||||"
+    local win = vim.api.nvim_open_win(buf, false, {
+      relative = "editor", row = 0, col = 0, width = width - 1, height = 4, style = "minimal",
+    })
+    vim.wo[win].statuscolumn = ""
+    vim.cmd("redraw!")
+    return win
+  ]],
+    { buf, width }
+  )
+  expect_width(width)
+
+  -- The float gains the widest text area even though it remains the narrower window.
+  child.lua(
+    [[
+    local win, width = ...
+    vim.api.nvim_win_set_config(win, { width = width })
+    vim.cmd("redraw!")
+  ]],
+    { float, width + 3 }
+  )
+  expect_width(width + 3)
 end
 
 return T

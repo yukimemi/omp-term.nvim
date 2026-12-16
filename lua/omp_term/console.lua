@@ -15,7 +15,7 @@ local M = {}
 ---@field rpc integer? RPC channel to `host`
 ---@field feed fun(data: string)? render host output without forwarding terminal replies
 ---@field size integer[]? terminal width and height last sent to `host`
----@field outer_width integer? largest console window width at the last PTY size check on Windows
+---@field window_layout integer[]? window IDs, widths, and heights at the last PTY size check on Windows
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
 local consoles = {}
@@ -123,37 +123,42 @@ function M.list()
   return out
 end
 
---- Terminal size of a buffer as Neovim computes it: the maximum width and height across its windows.
----@param buf integer
----@return integer width
----@return integer height
----@return integer outer_width
-local function term_size(buf)
-  local w, h, outer_width = 0, 0, 0
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+--- Match Neovim's terminal dimensions: take the largest text width and height across its windows.
+---@param c OmpConsole
+local function sync_size(c)
+  local wins = vim.fn.win_findbuf(c.buf)
+  local layout = c.window_layout
+  if windows and not layout then
+    layout = {}
+    c.window_layout = layout
+  end
+  local layout_changed = layout and #layout ~= #wins * 3
+  local w, h = 0, 0
+  for i, win in ipairs(wins) do
     local info = vim.fn.getwininfo(win)[1]
     w = math.max(w, info.width - info.textoff)
     h = math.max(h, info.height)
-    outer_width = math.max(outer_width, info.width)
+    if layout then
+      local j = i * 3
+      if layout[j - 2] ~= win or layout[j - 1] ~= info.width or layout[j] ~= info.height then
+        layout_changed = true
+        layout[j - 2], layout[j - 1], layout[j] = win, info.width, info.height
+      end
+    end
   end
-  return w, h, outer_width
-end
-
---- omp's pseudo terminal lives in the host; keep it the size of the console's terminal here.
----@param c OmpConsole
-local function sync_size(c)
-  local w, h, outer_width = term_size(c.buf)
+  if layout then
+    for i = #layout, #wins * 3 + 1, -1 do
+      layout[i] = nil
+    end
+  end
   if w < 1 or h < 1 then
     return
   end
   local size = c.size
-  if windows then
-    -- A ConPTY repaint can change the gutter again by changing scrollback. Until the
-    -- layout or gutter options change, only make the PTY narrower to avoid that loop.
-    if size and size[2] == h and c.outer_width == outer_width then
-      w = math.min(w, size[1])
-    end
-    c.outer_width = outer_width
+  -- A ConPTY repaint can change the gutter again by changing scrollback. Until the
+  -- layout or gutter options change, only make the PTY narrower to avoid that loop.
+  if size and layout and not layout_changed then
+    w = math.min(w, size[1])
   end
   if size and size[1] == w and size[2] == h then
     return
@@ -224,7 +229,7 @@ local function ensure_autocmds()
       callback = function()
         local c = consoles[vim.api.nvim_get_current_buf()]
         if c and c.host then
-          c.outer_width = nil
+          c.window_layout = nil
         end
       end,
     })
