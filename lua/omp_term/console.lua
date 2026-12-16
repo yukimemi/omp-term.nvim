@@ -15,6 +15,7 @@ local M = {}
 ---@field rpc integer? RPC channel to `host`
 ---@field feed fun(data: string)? render host output without forwarding terminal replies
 ---@field size integer[]? terminal width and height last sent to `host`
+---@field window_layout integer[]? window IDs, widths, and heights at the last PTY size check on Windows
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
 local consoles = {}
@@ -22,6 +23,7 @@ local last_buf
 local augroup
 local watcher
 local redraw_pending = false
+local windows = vim.fn.has("win32") == 1
 
 local function changed()
   local sidebar = package.loaded["omp_term.sidebar"]
@@ -121,25 +123,44 @@ function M.list()
   return out
 end
 
---- Terminal size of a buffer as Neovim computes it: the maximum width and height across its windows.
----@param buf integer
----@return integer? width
----@return integer? height
-local function term_size(buf)
-  local w, h
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    local info = vim.fn.getwininfo(win)[1]
-    w = math.max(w or 0, info.width - info.textoff)
-    h = math.max(h or 0, info.height)
-  end
-  return w, h
-end
-
---- omp's pseudo terminal lives in the host; keep it the size of the console's terminal here.
+--- Match Neovim's terminal dimensions: take the largest text width and height across its windows.
 ---@param c OmpConsole
 local function sync_size(c)
-  local w, h = term_size(c.buf)
-  if not w or w < 1 or h < 1 or (c.size and c.size[1] == w and c.size[2] == h) then
+  local wins = vim.fn.win_findbuf(c.buf)
+  local layout = c.window_layout
+  if windows and not layout then
+    layout = {}
+    c.window_layout = layout
+  end
+  local layout_changed = layout and #layout ~= #wins * 3
+  local w, h = 0, 0
+  for i, win in ipairs(wins) do
+    local info = vim.fn.getwininfo(win)[1]
+    w = math.max(w, info.width - info.textoff)
+    h = math.max(h, info.height)
+    if layout then
+      local j = i * 3
+      if layout[j - 2] ~= win or layout[j - 1] ~= info.width or layout[j] ~= info.height then
+        layout_changed = true
+        layout[j - 2], layout[j - 1], layout[j] = win, info.width, info.height
+      end
+    end
+  end
+  if layout then
+    for i = #layout, #wins * 3 + 1, -1 do
+      layout[i] = nil
+    end
+  end
+  if w < 1 or h < 1 then
+    return
+  end
+  local size = c.size
+  -- A ConPTY repaint can change the gutter again by changing scrollback. Until the
+  -- layout or gutter options change, only make the PTY narrower to avoid that loop.
+  if size and layout and not layout_changed then
+    w = math.min(w, size[1])
+  end
+  if size and size[1] == w and size[2] == h then
     return
   end
   c.size = { w, h }
@@ -201,6 +222,18 @@ local function ensure_autocmds()
       end
     end,
   })
+  if windows then
+    vim.api.nvim_create_autocmd("OptionSet", {
+      group = augroup,
+      pattern = { "statuscolumn", "number", "relativenumber", "numberwidth", "signcolumn", "foldcolumn" },
+      callback = function()
+        local c = consoles[vim.api.nvim_get_current_buf()]
+        if c and c.host then
+          c.window_layout = nil
+        end
+      end,
+    })
+  end
   if vim.g.neovide then
     vim.api.nvim_create_autocmd({ "BufWinEnter", "TabEnter", "WinScrolled", "FocusGained" }, {
       group = augroup,
