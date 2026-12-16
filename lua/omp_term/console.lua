@@ -15,6 +15,7 @@ local M = {}
 ---@field rpc integer? RPC channel to `host`
 ---@field feed fun(data: string)? render host output without forwarding terminal replies
 ---@field size integer[]? terminal width and height last sent to `host`
+---@field outer_width integer? largest console window width at the last PTY size check on Windows
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@type table<integer, OmpConsole>
 local consoles = {}
@@ -22,6 +23,7 @@ local last_buf
 local augroup
 local watcher
 local redraw_pending = false
+local windows = vim.fn.has("win32") == 1
 
 local function changed()
   local sidebar = package.loaded["omp_term.sidebar"]
@@ -123,23 +125,37 @@ end
 
 --- Terminal size of a buffer as Neovim computes it: the maximum width and height across its windows.
 ---@param buf integer
----@return integer? width
----@return integer? height
+---@return integer width
+---@return integer height
+---@return integer outer_width
 local function term_size(buf)
-  local w, h
+  local w, h, outer_width = 0, 0, 0
   for _, win in ipairs(vim.fn.win_findbuf(buf)) do
     local info = vim.fn.getwininfo(win)[1]
-    w = math.max(w or 0, info.width - info.textoff)
-    h = math.max(h or 0, info.height)
+    w = math.max(w, info.width - info.textoff)
+    h = math.max(h, info.height)
+    outer_width = math.max(outer_width, info.width)
   end
-  return w, h
+  return w, h, outer_width
 end
 
 --- omp's pseudo terminal lives in the host; keep it the size of the console's terminal here.
 ---@param c OmpConsole
 local function sync_size(c)
-  local w, h = term_size(c.buf)
-  if not w or w < 1 or h < 1 or (c.size and c.size[1] == w and c.size[2] == h) then
+  local w, h, outer_width = term_size(c.buf)
+  if w < 1 or h < 1 then
+    return
+  end
+  local size = c.size
+  if windows then
+    -- A ConPTY repaint can change the gutter again by changing scrollback. Until the
+    -- layout or gutter options change, only make the PTY narrower to avoid that loop.
+    if size and size[2] == h and c.outer_width == outer_width then
+      w = math.min(w, size[1])
+    end
+    c.outer_width = outer_width
+  end
+  if size and size[1] == w and size[2] == h then
     return
   end
   c.size = { w, h }
@@ -201,6 +217,18 @@ local function ensure_autocmds()
       end
     end,
   })
+  if windows then
+    vim.api.nvim_create_autocmd("OptionSet", {
+      group = augroup,
+      pattern = { "statuscolumn", "number", "relativenumber", "numberwidth", "signcolumn", "foldcolumn" },
+      callback = function()
+        local c = consoles[vim.api.nvim_get_current_buf()]
+        if c and c.host then
+          c.outer_width = nil
+        end
+      end,
+    })
+  end
   if vim.g.neovide then
     vim.api.nvim_create_autocmd({ "BufWinEnter", "TabEnter", "WinScrolled", "FocusGained" }, {
       group = augroup,
