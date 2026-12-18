@@ -1,5 +1,5 @@
 preset = "github.com/yukimemi/pj-presets:nvim"
-applied_at = "2026-12-17T03:20:39.256314228Z"
+applied_at = "2026-12-18T03:21:44.40228149Z"
 
 [[templates]]
 source = "github.com/yukimemi/pj-base"
@@ -8,7 +8,7 @@ version = "0.18.0"
 
 [[templates]]
 source = "github.com/yukimemi/pj-nvim"
-rev = "493ced1fdab13069245cd4ec3c5d208e7241e27f"
+rev = "d64207fc08a35490f2a8a7f71ade6b3dcc84a460"
 version = "0.2.0"
 
 [files.".agents/skills/renri/SKILL.md"]
@@ -33,7 +33,7 @@ content_hash = "6516f45e93710c8a3178c88560d6467a384a8afae73b2ae27e2664ae07af2410
 content_hash = "022fbfe1cb9f3bf6a8589a908f4ed43ca3fc40f8011d472291c11dea96d0af3c"
 
 [files.".github/workflows/ci.yml"]
-content_hash = "fe0e3811c1baa56b91a3cbb968bb9c9216e867ccde59d6c37205fdc9dddfb406"
+content_hash = "146bc5169816227a2660a881f0839809ad7e65d5c525ffa7bd361aa2aecf4403"
 
 [files.".github/workflows/kata-apply.yml"]
 content_hash = "c47add76ce8c17a0fff04bc18d2bbd8fe8c3cd03cd93fbe24a16ec4ba162aff4"
