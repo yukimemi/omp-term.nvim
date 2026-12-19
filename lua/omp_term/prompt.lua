@@ -78,7 +78,8 @@ end
 ---@param c OmpConsole
 ---@return integer buf
 local function ensure_buf(c)
-  if c.prompt_buf and vim.api.nvim_buf_is_valid(c.prompt_buf) then
+  -- :bdelete leaves a valid buffer handle but removes its contents and mappings.
+  if c.prompt_buf and vim.api.nvim_buf_is_loaded(c.prompt_buf) then
     return c.prompt_buf
   end
   local pb = vim.api.nvim_create_buf(false, true)
