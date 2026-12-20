@@ -1,0 +1,2 @@
+[release]
+version_files = [{ path = "VERSION", kind = "semver" }]
