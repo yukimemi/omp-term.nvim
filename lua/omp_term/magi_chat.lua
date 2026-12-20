@@ -360,7 +360,7 @@ send = function(c, draft)
     end
     c.warning = nil
     header(c)
-    client.request(endpoint, c.path .. "/say", { text = draft.text }, function(code, body)
+    client.request(endpoint, c.path .. "/say", { text = draft.text }, function(code, body, not_sent)
       local accepted = code == 202 and decode(body)
       local current = client.current(endpoint)
       if accepted and accepted.id == c.id and current then
@@ -371,6 +371,8 @@ send = function(c, draft)
         then
           api.nvim_buf_set_lines(draft.buf, 0, -1, false, {})
         end
+      elseif not_sent then
+        c.warning = "not sent; draft kept"
       elseif code and code >= 400 and code < 500 and code ~= 408 and current then
         c.warning = "send rejected (HTTP " .. code .. "); draft kept"
       else

@@ -4,7 +4,7 @@ local uv = vim.uv
 local windows = vim.fn.has("win32") == 1
 local host_home = uv.os_uname().sysname == "Darwin"
 local enabled = { magi = true }
-local root, home, default_home, pending, result, live, client
+local root, home, default_home, pending, result, live, client, handles
 local custom_url = "http://127.0.0.1:49217"
 
 local function decode(text)
@@ -41,6 +41,57 @@ local function identity(ad, remote)
   pop(ad.url .. "/api/local-listener")(200, vim.json.encode(remote or { pid = ad.pid, instance = ad.instance }))
 end
 
+local function track(handle)
+  handles[#handles + 1] = handle
+  return handle
+end
+
+local function listener(answer)
+  local server = track(assert(uv.new_tcp()))
+  assert(server:bind("127.0.0.1", 0))
+  local requests, connections = {}, 0
+  assert(server:listen(
+    4,
+    vim.schedule_wrap(function(err)
+      assert(not err, err)
+      local socket = track(assert(uv.new_tcp()))
+      assert(server:accept(socket))
+      connections = connections + 1
+      local connection, buffer = connections, ""
+      socket:read_start(vim.schedule_wrap(function(read_err, data)
+        assert(not read_err, read_err)
+        if not data then
+          return
+        end
+        buffer = buffer .. data
+        local header, body = buffer:match("^(.-)\r\n\r\n(.*)$")
+        local size = header and (tonumber(header:match("Content%-Length: (%d+)")) or 0)
+        if not size or #body < size then
+          return
+        end
+        buffer = body:sub(size + 1)
+        local method, path = header:match("^(%u+) (%S+) ")
+        requests[#requests + 1] = { method, path, connection, size > 0 and decode(body:sub(1, size)) or nil }
+        local status, payload, close, drop = answer(path)
+        socket:write(
+          ("HTTP/1.1 %d Test\r\nContent-Length: %d\r\n%s\r\n%s"):format(
+            status,
+            #payload,
+            close and "Connection: close\r\n" or "",
+            payload
+          ),
+          function()
+            if (close or drop) and not socket:is_closing() then
+              socket:close()
+            end
+          end
+        )
+      end))
+    end)
+  ))
+  return "http://127.0.0.1:" .. assert(server:getsockname()).port, requests
+end
+
 local function rejected(expected)
   local out = assert(result[#result], "expected a resolution result")
   eq(nil, out.endpoint)
@@ -53,7 +104,7 @@ local T = test.new_set({
       root = vim.fn.tempname()
       vim.fn.mkdir(vim.fs.joinpath(root, "web-listeners"), "p")
       home, default_home = root, root
-      pending, result, live = {}, {}, {}
+      pending, result, live, handles = {}, {}, {}, {}
       local mock_uv = setmetatable({
         kill = function(pid, signal)
           eq(0, signal)
@@ -68,8 +119,10 @@ local T = test.new_set({
         os_getenv = function(name)
           if name == "MAGI_HOME" then
             return home
-          elseif name == "LOCALAPPDATA" or name == "XDG_DATA_HOME" then
+          elseif name == "XDG_DATA_HOME" then
             return default_home
+          elseif name == "LOCALAPPDATA" then
+            error("Windows discovery must not use the LOCALAPPDATA environment variable")
           end
           return uv.os_getenv(name)
         end,
@@ -88,6 +141,10 @@ local T = test.new_set({
         require = function(name)
           if name == "omp_term.http" then
             return http
+          elseif name == "omp_term.windows_local_appdata" then
+            return function()
+              return default_home
+            end
           end
           return require(name)
         end,
@@ -95,6 +152,11 @@ local T = test.new_set({
       client = setfenv(assert(loadfile("lua/omp_term/magi_client.lua")), env)()
     end,
     post_case = function()
+      for _, handle in ipairs(handles) do
+        if not handle:is_closing() then
+          handle:close()
+        end
+      end
       vim.fn.delete(root, "rf")
     end,
   },
@@ -173,12 +235,73 @@ T["coalesces in-flight verification but probes again for each resolution"] = fun
   eq(1, #pending)
   identity(ad)
   eq(true, rawequal(endpoint, result[3].endpoint))
-  local payload = { message = "hello" }
-  client.request(endpoint, "/api/talks/123/say", payload, function(status, body)
-    eq(202, status)
-    eq("accepted", body)
-  end)
-  pop(ad.url .. "/api/talks/123/say", payload)(202, "accepted")
+end
+
+for _, peer in ipairs({ "verified", "different", "closing", "dropped" }) do
+  T["local send uses only the verified connection: " .. peer] = function()
+    local pid = uv.os_getpid()
+    local instance = "8899aabbccddeeff"
+    local say = "/api/talks/20261220-010203-deadbeef/say"
+    local url, requests = listener(function(path)
+      if path == "/api/local-listener" then
+        return 200,
+          vim.json.encode({
+            pid = pid,
+            instance = peer == "different" and "cafebeefcafebeef" or instance,
+          }),
+          peer == "closing",
+          peer == "dropped"
+      end
+      return 202, "accepted", true
+    end)
+    local ad = write_ad(pid, { url = url, instance = instance })
+    resolve()
+    identity(ad)
+    local payload = { text = "Private\nmultiline draft" }
+    local out
+    client.request(assert(result[1].endpoint), say, payload, function(status, body, not_sent)
+      out = { status, body, not_sent }
+    end)
+    assert(
+      vim.wait(2000, function()
+        return out ~= nil
+      end, 10),
+      "send did not complete"
+    )
+    if peer == "verified" then
+      eq({ 202, "accepted", false }, out)
+      eq({ { "GET", "/api/local-listener", 1 }, { "POST", say, 1, payload } }, requests)
+    else
+      eq(nil, out[1])
+      if peer == "dropped" then
+        -- The old socket may have accepted a write before EOF, but no new
+        -- connection may carry the draft, even to the same address and port.
+        for _, request in ipairs(requests) do
+          eq(1, request[3])
+        end
+      else
+        eq(true, out[3])
+        eq({ { "GET", "/api/local-listener", 1 } }, requests)
+      end
+    end
+    eq(0, #pending) -- No curl POST or retry.
+  end
+end
+
+if windows then
+  T["gets the real Windows known folder even with LOCALAPPDATA missing or redirected"] = function()
+    local known = require("omp_term.windows_local_appdata")
+    local saved = vim.env.LOCALAPPDATA
+    local ok, err = pcall(function()
+      vim.env.LOCALAPPDATA = nil
+      local folder = assert(known())
+      vim.env.LOCALAPPDATA = root
+      eq(folder, known())
+      assert(vim.fs.normalize(folder) ~= vim.fs.normalize(root))
+    end)
+    vim.env.LOCALAPPDATA = saved
+    assert(ok, err)
+  end
 end
 
 T["accepts numeric IPv6 but rejects malformed records without probing"] = function()

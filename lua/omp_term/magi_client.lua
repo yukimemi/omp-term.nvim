@@ -21,7 +21,7 @@ local function home_scope()
   if home == nil then
     local base
     if windows then
-      base = uv.os_getenv("LOCALAPPDATA")
+      base = require("omp_term.windows_local_appdata")()
     elseif system == "Darwin" then
       base = uv.os_homedir()
       base = base and child(base, "Library/Application Support")
@@ -336,19 +336,26 @@ end
 
 --- Use a freshly resolved endpoint; a transport failure causes the next resolve to create a new generation.
 function M.request(endpoint, path, payload, cb)
-  if not M.current(endpoint) or active.failed then
-    return cb(nil, changed)
+  local function current()
+    return M.current(endpoint) and not active.failed
   end
-  http.request(endpoint.url .. path, payload, function(status, body)
+  if not current() then
+    return cb(nil, changed, true)
+  end
+  local function complete(status, body, not_sent)
     if not M.current(endpoint) then
-      return cb(nil, changed)
+      return cb(nil, changed, not_sent)
     end
     if not status then
       -- Let this callback report the disconnect before a new resolution replaces its endpoint.
       active.failed = true
     end
-    cb(status, body)
-  end, direct)
+    cb(status, body, not_sent)
+  end
+  if endpoint.pid and payload then
+    return require("omp_term.magi_send")(endpoint, path, payload, current, complete)
+  end
+  http.request(endpoint.url .. path, payload, complete, direct)
 end
 
 return M
