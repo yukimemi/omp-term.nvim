@@ -26,7 +26,7 @@ local function start_server(handler)
     sockets[socket] = true
     assert(listener:accept(socket))
     local received = ""
-    socket:read_start(function(read_err, chunk)
+    local function read(read_err, chunk)
       if read_err or not chunk then
         return close(socket)
       end
@@ -40,25 +40,36 @@ local function start_server(handler)
         return
       end
       socket:read_stop()
+      received = ""
       vim.schedule(function()
         if socket:is_closing() then
           return
         end
         local method, route = head:match("^(%u+) (%S+)")
-        handler(method, route, body:sub(1, length), function(status, data)
+        handler(method, route, body:sub(1, length), function(status, data, keep_alive)
           if not status then
             return close(socket)
           end
           local payload = vim.json.encode(data)
           socket:write(
-            ("HTTP/1.1 %d Test\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"):format(status, #payload, payload),
-            function()
-              close(socket)
+            ("HTTP/1.1 %d Test\r\nContent-Length: %d\r\nConnection: %s\r\n\r\n%s"):format(
+              status,
+              #payload,
+              keep_alive and "keep-alive" or "close",
+              payload
+            ),
+            function(write_err)
+              if write_err or not keep_alive then
+                close(socket)
+              elseif not socket:is_closing() then
+                socket:read_start(read)
+              end
             end
           )
         end)
       end)
-    end)
+    end
+    socket:read_start(read)
   end))
   return "http://127.0.0.1:" .. port, listener
 end
@@ -70,7 +81,7 @@ end
 local function listener(instance, get_core, say)
   return start_server(function(method, route, body, reply)
     if method == "GET" and route == "/api/local-listener" then
-      reply(200, { pid = pid, instance = instance })
+      reply(200, { pid = pid, instance = instance }, true)
     elseif method == "GET" and route == path .. "/core" then
       reply(200, get_core())
     elseif method == "POST" and route == path .. "/say" then
