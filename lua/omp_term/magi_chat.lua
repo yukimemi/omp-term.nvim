@@ -57,14 +57,31 @@ local function provenance(talk, turn, message)
   return turn.who == "operator" and label(talk.operator_name, "You") or label(talk.persona_name, "Assistant")
 end
 
-local function append_message(lines, title, message)
+local function append_message(lines, talk, title, message)
   local display = message.display
-  local text = type(display) == "table" and type(display.facts) == "string" and display.facts
-    or type(message.body) == "string" and message.body
-    or ""
-  local count = #list(message.attachments)
-  if count > 0 then
-    text = (text ~= "" and text .. "\n" or "") .. ("[%d attachment%s]"):format(count, count == 1 and "" or "s")
+  local facts = type(display) == "table" and type(display.facts) == "string" and display.facts
+  local text = facts or type(message.body) == "string" and message.body or ""
+  local output = facts and display.output
+  output = type(output) == "string" and output ~= "" and output
+  local reply = message.reply
+  local excerpt = type(reply) == "table" and type(reply.excerpt) == "string" and reply.excerpt ~= "" and reply.excerpt
+  local attachments = list(message.attachments)
+  if #attachments > 0 or output or excerpt then
+    local parts = {}
+    if excerpt then
+      parts[#parts + 1] = ("> Reply to %s: %s"):format(provenance(talk, reply, reply), one_line(excerpt))
+    end
+    if text ~= "" then
+      parts[#parts + 1] = text
+    end
+    if output then
+      parts[#parts + 1] = "\n" .. output
+    end
+    for _, attachment in ipairs(attachments) do
+      local name = type(attachment) == "table" and attachment.name
+      parts[#parts + 1] = "[Attachment: " .. label(name, "attachment") .. "]"
+    end
+    text = table.concat(parts, "\n")
   end
   vim.list_extend(lines, chat.lines_for(title, text))
 end
@@ -75,11 +92,11 @@ local function history_lines(talk)
     if type(turn) == "table" then
       local messages = list(turn.messages)
       if #messages == 0 then
-        append_message(lines, provenance(talk, turn, turn), turn)
+        append_message(lines, talk, provenance(talk, turn, turn), turn)
       else
         for _, message in ipairs(messages) do
           if type(message) == "table" then
-            append_message(lines, provenance(talk, turn, message), message)
+            append_message(lines, talk, provenance(talk, turn, message), message)
           end
         end
       end
@@ -95,11 +112,11 @@ local function queue_lines(talk)
     local operator = { who = "operator" }
     for _, message in ipairs(messages) do
       if type(message) == "table" then
-        append_message(lines, "Queued · " .. provenance(talk, operator, message), message)
+        append_message(lines, talk, "Queued · " .. provenance(talk, operator, message), message)
       end
     end
   else
-    append_message(lines, "Queued", { body = talk.pending, attachments = talk.pending_attachments })
+    append_message(lines, talk, "Queued", { body = talk.pending, attachments = talk.pending_attachments })
   end
   return lines
 end

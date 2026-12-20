@@ -91,6 +91,18 @@ local function core(thinking, pending, status)
         messages = { { sender = "external", body = "External context" } },
       },
       { who = "agent", body = "Recorded reply" },
+      {
+        who = "agent",
+        messages = {
+          {
+            sender = "magi",
+            body = "raw internal notice",
+            display = { facts = "Task completed cleanly.", output = "Verification log:\r\nAll checks passed." },
+            reply = { sender = "external", who = "operator", excerpt = "External\r\ncontext" },
+            attachments = { { name = "report.txt" } },
+          },
+        },
+      },
     },
   }
 end
@@ -196,6 +208,39 @@ T["lists Magi status and loads older chats with the advertised cursor"] = functi
   eq(has(side, "Older Magi chats"), false)
 end
 
+T["falls back to the unpaginated talk list only when the head endpoint returns 404"] = function()
+  omp.setup({ magi_url = base })
+  local side = sidebar()
+  respond(request("/api/talks/page"), 200, page())
+  wait_for(function()
+    return has(side, "Older Magi chats")
+  end)
+  select_row("Older Magi chats")
+  respond(request("/api/talks/page?before=" .. vim.uri_encode("0123456789:17", "rfc3986")), 404)
+  wait_for(function()
+    return has(side, "HTTP 404")
+  end)
+  eq(requests, {})
+
+  key("r")
+  respond(request("/api/talks/page"), 404)
+  respond(request("/api/talks"), 200, {
+    {
+      id = "legacy-chat",
+      turns = { { who = "operator", body = "Legacy list title\nSecond line" } },
+      repo = "/legacy/project",
+      chat_status = { kind = "waiting" },
+    },
+  })
+  wait_for(function()
+    return has(side, "Legacy list title")
+  end)
+  eq(has(side, "project · Waiting"), true)
+  eq(has(side, "Older Magi chats"), false)
+  eq(has(side, "Web conversation"), false)
+  eq(has(side, "HTTP 404"), false)
+end
+
 T["opens the full chat ID, renders live and persisted messages, and sends the multiline draft once"] = function()
   local chat = open_chat()
   eq(vim.bo[chat].modifiable, false)
@@ -208,6 +253,10 @@ T["opens the full chat ID, renders live and persisted messages, and sends the mu
   eq(has(chat, "External context"), true)
   eq(has(chat, "not the displayed message"), false)
   eq(has(chat, "Recorded reply"), true)
+  eq(has(chat, "## Magi\n\n> Reply to External: External context"), true)
+  eq(has(chat, "Task completed cleanly.\n\nVerification log:\nAll checks passed."), true)
+  eq(has(chat, "[Attachment: report.txt]"), true)
+  eq(has(chat, "raw internal notice"), false)
   key("<CR>")
   local draft = api.nvim_get_current_buf()
   eq(vim.bo[draft].filetype, "omp-magi-prompt")

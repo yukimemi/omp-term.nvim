@@ -94,6 +94,21 @@ function M.refresh(state, action, alive, done)
         if not accept() then
           return done()
         end
+        if not more and code == 404 then
+          return client.request(endpoint, "/api/talks", nil, function(status, text)
+            if accept() then
+              local data = status == 200 and decode(text) or nil
+              if vim.islist(data) then
+                state.head, state.history = rows(data), {}
+                state.endpoint, state.error = endpoint, nil
+                state.next, state.expanded, state.offset = nil, false, nil
+              else
+                state.error = "Disconnected: " .. (status == 200 and "invalid Magi chat list" or failure(status))
+              end
+            end
+            done()
+          end)
+        end
         local page = code == 200 and decode(body) or nil
         if more and code == 409 then
           state.history, state.next, state.expanded = {}, nil, false
