@@ -9,6 +9,8 @@ local views = {}
 local history = {}
 local leased = {}
 local HISTORY_INTERVAL = 10000
+local MAGI_INTERVAL = 5000
+local magi_pending = false
 local SLOW_POLL = 2000
 local history_due, poll_due = 0, 0
 local scanning, manual_view
@@ -256,6 +258,34 @@ local function render(view, list, paths, ids)
   if #list == 0 then
     lines[#lines + 1] = "  (none)"
   end
+  local magi = view.magi
+  if magi then
+    lines[#lines + 1] = ""
+    heading("Magi Chats")
+    if magi.error then
+      lines[#lines + 1] = "  " .. sessions.label(magi.error)
+    end
+    local seen = {}
+    for _, page in ipairs({ magi.head or {}, magi.history }) do
+      for _, chat in ipairs(page) do
+        if not seen[chat.id] then
+          seen[chat.id] = true
+          row(
+            { key = "magi-chat:" .. chat.id, magi_chat = chat },
+            "◇ " .. sessions.label(chat.title),
+            sessions.label(chat.repo .. " · " .. chat.status)
+          )
+        end
+      end
+    end
+    if not next(seen) and not magi.error then
+      lines[#lines + 1] = magi.head and "  (none)" or "  (loading…)"
+    end
+    if magi.next then
+      lines[#lines + 1] = "  Older Magi chats…"
+      entries[#lines] = { key = "magi:older", magi_more = true }
+    end
+  end
   lines[#lines + 1] = ""
   heading("History")
   local count = 0
@@ -491,6 +521,28 @@ local function scan(view, paths, manual)
   end)
 end
 
+local function magi_scope()
+  local config = require("omp_term").config
+  if config.magi == true or config.magi_url ~= nil then
+    return require("omp_term.magi_client").scope(config)
+  end
+end
+
+local function refresh_magi(view)
+  local state, epoch = view.magi, generation
+  local action = state.action
+  state.action = nil
+  magi_pending = true
+  require("omp_term.magi_list").refresh(state, action, function()
+    return visible() == view and generation == epoch and view.magi == state and magi_scope() == state.scope
+  end, function()
+    magi_pending = false
+    state.due = now() + MAGI_INTERVAL
+    redraw = true
+    request_reconcile(view)
+  end)
+end
+
 reconcile = function(draw_view)
   for tab, view in pairs(views) do
     if not valid(view) then
@@ -508,6 +560,15 @@ reconcile = function(draw_view)
 
   local time = now()
   local manual = manual_view ~= nil
+  local scope = magi_scope()
+  if scope ~= (view.magi and view.magi.scope) then
+    view.magi = scope and { scope = scope, due = 0, history = {} } or nil
+    redraw = true
+  end
+  local magi = view.magi
+  if magi and not magi_pending and (magi.action or ((active or manual or draw_view == view) and magi.due <= time)) then
+    refresh_magi(view)
+  end
   if not status_pending and active and poll_due <= time then
     poll()
   end
@@ -539,6 +600,9 @@ reconcile = function(draw_view)
     if not scanning and not local_pending then
       due = due and math.min(due, history_due) or history_due
     end
+    if magi and not magi_pending then
+      due = due and math.min(due, magi.due) or magi.due
+    end
     arm(due)
   end
 end
@@ -553,6 +617,9 @@ local function manual_refresh(view)
     poll()
   end
   manual_view = view
+  if view.magi and not magi_pending then
+    view.magi.action = "reset"
+  end
   local_dirty, redraw = true, true
   reconcile()
 end
@@ -639,7 +706,18 @@ local function open_row(view)
   if not entry then
     return
   end
-  if entry.console then
+  if entry.magi_chat then
+    local scope = magi_scope()
+    if view.magi and scope == view.magi.scope then
+      from_sidebar(view)
+      require("omp_term.magi_chat").open(scope, entry.magi_chat)
+    end
+  elseif entry.magi_more then
+    if view.magi and not magi_pending then
+      view.magi.action = "more"
+      request_reconcile(view)
+    end
+  elseif entry.console then
     local c = entry.console
     if console.get(c.buf) == c and api.nvim_buf_is_valid(c.buf) then
       from_sidebar(view)
