@@ -1,54 +1,11 @@
 local M = {}
 local api = vim.api
+local http = require("omp_term.http")
+local chat_buffer = require("omp_term.chat_buffer")
+local request, decode = http.request, http.decode
 local chats = {}
 local prefix = ("nvim-%d-%s-"):format(vim.fn.getpid(), vim.uv.hrtime())
 local serial = 0
-
-local function request(url, command, done)
-  local curl = vim.fn.exepath(vim.fn.has("win32") == 1 and "curl.exe" or "curl")
-  if curl == "" then
-    return done(nil, "curl is required")
-  end
-  local args = {
-    curl,
-    "--disable",
-    "--silent",
-    "--show-error",
-    "--proto",
-    "=http,https",
-    "--max-time",
-    "5",
-    "--write-out",
-    "\n%{http_code}",
-  }
-  if command then
-    vim.list_extend(args, { "--header", "Content-Type: application/json", "--data-binary", "@-" })
-  end
-  vim.list_extend(args, { "--url", url })
-  local ok, err = pcall(
-    vim.system,
-    args,
-    { stdin = command and vim.json.encode(command), text = true, timeout = 6000 },
-    function(res)
-      vim.schedule(function()
-        local body, code = (res.stdout or ""):match("^(.*)\n(%d%d%d)$")
-        if res.code ~= 0 or not code then
-          done(nil, vim.trim(res.stderr or "") ~= "" and vim.trim(res.stderr) or "connection failed")
-        else
-          done(tonumber(code), vim.trim(body))
-        end
-      end)
-    end
-  )
-  if not ok then
-    done(nil, tostring(err))
-  end
-end
-
-local function decode(text)
-  local ok, value = pcall(vim.json.decode, text)
-  return ok and type(value) == "table" and value or nil
-end
 
 local function notify(text)
   vim.notify("omp-deck: " .. text, vim.log.levels.WARN)
@@ -60,23 +17,6 @@ local function status(c, text)
     vim.bo[c.buf].modifiable = true
     api.nvim_buf_set_lines(c.buf, 0, 1, false, { "Direct · " .. c.title .. " · " .. text:gsub("[\r\n]+", " ") })
     vim.bo[c.buf].modifiable = false
-  end
-end
-
-local function render(c, lines, first)
-  local last = api.nvim_buf_line_count(c.buf)
-  local follow = {}
-  for _, win in ipairs(vim.fn.win_findbuf(c.buf)) do
-    if api.nvim_win_get_cursor(win)[1] == last then
-      follow[#follow + 1] = win
-    end
-  end
-  vim.bo[c.buf].modifiable = true
-  api.nvim_buf_set_lines(c.buf, first, -1, false, lines)
-  vim.bo[c.buf].modifiable = false
-  last = api.nvim_buf_line_count(c.buf)
-  for _, win in ipairs(follow) do
-    api.nvim_win_set_cursor(win, { last, 0 })
   end
 end
 
@@ -100,13 +40,7 @@ local function message_text(message)
 end
 
 local function lines_for(role, text)
-  if text == "" then
-    return {}
-  end
-  local lines = { role == "user" and "## You" or "## Assistant", "" }
-  vim.list_extend(lines, vim.split(text:gsub("\r\n", "\n"), "\n", { plain = true }))
-  lines[#lines + 1] = ""
-  return lines
+  return chat_buffer.lines_for(role == "user" and "You" or "Assistant", text)
 end
 
 local function conversation_message(m)
@@ -138,7 +72,7 @@ local function replace_history(c, messages)
       seen(c, message, text)
     end
   end
-  render(c, lines, 2)
+  chat_buffer.render(c, lines, 2)
   c.tail, c.partial = 2 + #lines, nil
   c.loaded = true
 end
@@ -233,7 +167,7 @@ local function event(c, frame)
     if kind == "message_end" then
       local text = message_text(message)
       local lines = seen(c, message, text) and {} or lines_for(message.role, text)
-      render(c, lines, c.tail)
+      chat_buffer.render(c, lines, c.tail)
       c.tail = c.tail + #lines
       c.partial = nil
     elseif message.role == "assistant" and (kind == "message_start" or kind == "message_update") then
@@ -245,11 +179,11 @@ local function event(c, frame)
       if snapshot and snapshot.content then
         local text = message_text(snapshot)
         c.partial = { text }
-        render(c, lines_for("assistant", text), c.tail)
+        chat_buffer.render(c, lines_for("assistant", text), c.tail)
       elseif delta and delta.type == "text_delta" and type(delta.delta) == "string" then
         c.partial = c.partial or {}
         c.partial[#c.partial + 1] = delta.delta
-        render(c, lines_for("assistant", table.concat(c.partial)), c.tail)
+        chat_buffer.render(c, lines_for("assistant", table.concat(c.partial)), c.tail)
       end
     end
   end
@@ -335,37 +269,6 @@ local function live(buf)
   return api.nvim_buf_is_loaded(buf)
 end
 
-local function scratch(filetype)
-  local buf = api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "hide"
-  vim.bo[buf].filetype = filetype
-  return buf
-end
-
-local function hide_win(win)
-  for _, other in ipairs(api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win))) do
-    if other ~= win and api.nvim_win_get_config(other).relative == "" then
-      return api.nvim_win_hide(win)
-    end
-  end
-  api.nvim_win_call(win, function()
-    vim.cmd("enew")
-  end)
-end
-
-local function show_prompt(c)
-  c.ensure_draft()
-  for _, win in ipairs(vim.fn.win_findbuf(c.draft)) do
-    if api.nvim_win_get_tabpage(win) == api.nvim_get_current_tabpage() then
-      api.nvim_set_current_win(win)
-      return
-    end
-  end
-  vim.cmd("belowright " .. require("omp_term").config.prompt_height .. "split")
-  c.prompt_win = api.nvim_get_current_win()
-  api.nvim_win_set_buf(c.prompt_win, c.draft)
-end
-
 local function submit(c)
   if not c.ready or #vim.fn.win_findbuf(c.buf) == 0 then
     return notify("Direct chat is not connected")
@@ -398,7 +301,7 @@ local function open(url, id, session)
       url = target,
       query = "sessionId=" .. vim.uri_encode(session.id, "rfc3986"),
       title = session.name,
-      buf = scratch("omp-deck"),
+      buf = chat_buffer.scratch("omp-deck"),
       pending = {},
       prompts = {},
       tail = 2,
@@ -411,7 +314,7 @@ local function open(url, id, session)
       api.nvim_buf_create_user_command(buf, name, fn, {})
     end
     local function prompt()
-      show_prompt(c)
+      chat_buffer.show_prompt(c)
     end
     local function save()
       submit(c)
@@ -427,7 +330,7 @@ local function open(url, id, session)
       end, 12000)
     end
     local function hide()
-      hide_win(api.nvim_get_current_win())
+      chat_buffer.hide_win(api.nvim_get_current_win())
     end
     -- The draft can be deleted on its own (:bdelete / :bwipeout); recreate it on demand.
     function c.ensure_draft()
@@ -437,7 +340,7 @@ local function open(url, id, session)
       if c.draft and api.nvim_buf_is_valid(c.draft) then
         api.nvim_buf_delete(c.draft, { force = true })
       end
-      c.draft = scratch("omp-deck-prompt")
+      c.draft = chat_buffer.scratch("omp-deck-prompt")
       command(c.draft, "OmpDeckSend", save)
       if require("omp_term").config.keymaps then
         vim.keymap.set("n", "<CR>", save, { buffer = c.draft })
@@ -472,7 +375,7 @@ local function open(url, id, session)
             and api.nvim_win_get_buf(win) == c.draft
             and #vim.fn.win_findbuf(c.buf) == 0
           then
-            hide_win(win)
+            chat_buffer.hide_win(win)
           end
         end)
       end,

@@ -92,7 +92,7 @@ transcript yet cannot be discovered this way.
 
 | Key | Action |
 | --- | --- |
-| `<CR>` | Focus a console, join a Collab host, open a matching deck Direct chat, or resume a saved session |
+| `<CR>` | Focus a console, join a Collab host, open a Magi or deck Direct chat, or resume a saved session |
 | `n` | Start a new console |
 | `r` | Refresh the list |
 | `q` | Close the sidebar without stopping any console |
@@ -104,6 +104,21 @@ Live sessions appear only under Running; resuming history requires an omp versio
 so a running session is not accidentally resumed a second time. For an alternate session directory, set `sessions_dir`.
 Press `r` to refresh history and poll Collab on demand without waiting for the interval or backoff. If a Collab poll
 is already running, the refresh uses its result instead of starting another request.
+
+### Magi Chats
+
+With `curl` on PATH, set `magi = true` to add a separate **Magi Chats** section to `:OmpSessions`. It discovers an already
+running [Magi web](https://github.com/yukimemi/magi) listener (v0.288.1 or later) advertised in the active `MAGI_HOME`.
+It uses the advertised address and port and never starts Magi. If discovery finds multiple listeners, set `magi_url`
+to choose one. An explicit `magi_url` must be a trusted HTTP(S) base URL and always overrides discovery, even if it
+cannot connect. Magi web has no authentication; only use a server you trust. By default the section is disabled.
+
+The list shows each chat's title, repository, and Magi status. Select **Older Magi chats** to load another page.
+Enter on a chat opens its searchable, read-only transcript. Enter in the transcript opens a multiline prompt;
+Enter in Normal mode or `<C-s>` in Insert mode sends to the same conversation you see in Magi web. Use `q` to hide a
+buffer without losing its draft, or `:OmpMagiPrompt` and `:OmpMagiSend` when keymaps are disabled. A busy chat can queue
+another message; if it has a paused queue, resume or clear it from Magi web before sending. If delivery is uncertain,
+check the conversation before retrying: the draft is kept and never resent automatically.
 
 ## Prompt buffer
 
@@ -218,6 +233,8 @@ require("omp_term").setup({
   sessions_poll_interval = 10000, -- Collab polling interval in ms; positive integer (invalid values warn and use 10000)
   deck = false,               -- true discovers local omp-deck listeners for Direct chat
   deck_url = nil,             -- optional explicit URL, overriding local discovery
+  magi = false,               -- true discovers Magi web chats in the active local MAGI_HOME
+  magi_url = nil,             -- optional trusted explicit URL, overriding local discovery
   persistent = false,         -- run omp in a background Neovim so consoles can detach (see Persistent sessions)
 })
 ```

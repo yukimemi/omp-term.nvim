@@ -1,0 +1,277 @@
+local api = vim.api
+local omp = require("omp_term")
+local test = require("mini.test")
+local eq = test.expect.equality
+local original =
+  { config = omp.config, system = vim.system, notify = vim.notify, host = package.loaded["omp_term.host"] }
+local base = "https://magi.invalid/reverse-proxy"
+local id = "task-20261220-010203-deadbeef"
+local path = "/api/talks/" .. id
+local requests, notices, root
+
+local function lines(buf)
+  return api.nvim_buf_get_lines(buf or 0, 0, -1, false)
+end
+
+local function has(buf, text)
+  return table.concat(lines(buf), "\n"):find(text, 1, true) ~= nil
+end
+
+local function wait_for(predicate)
+  if not vim.wait(4500, predicate, 10) then
+    error("timed out; buffers: " .. vim.inspect(vim.tbl_map(function(win)
+      return lines(api.nvim_win_get_buf(win))
+    end, api.nvim_tabpage_list_wins(0))))
+  end
+end
+
+local function request(expected)
+  wait_for(function()
+    return vim.iter(requests):any(function(req)
+      return req.path == expected
+    end)
+  end)
+  for i, req in ipairs(requests) do
+    if req.path == expected then
+      return table.remove(requests, i)
+    end
+  end
+end
+
+local function respond(req, status, payload)
+  if status then
+    req.callback({ code = 0, stdout = (payload and vim.json.encode(payload) or "") .. "\n" .. status })
+  else
+    req.callback({ code = 28, stderr = "Operation timed out" })
+  end
+end
+
+local function key(keys)
+  api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
+end
+
+local function select_row(pattern)
+  for i, line in ipairs(lines()) do
+    if line:find(pattern, 1, true) then
+      api.nvim_win_set_cursor(0, { i, 0 })
+      key("<CR>")
+      return
+    end
+  end
+  error("missing row " .. pattern)
+end
+
+local function page()
+  return {
+    rows = {
+      {
+        id = id,
+        title = { text = "Web conversation" },
+        repo = [[C:\work\project]],
+        chat_status = { kind = "needs_owner", reason = "Merge approval" },
+      },
+    },
+    next = "0123456789:17",
+  }
+end
+
+local function core(thinking, pending, status)
+  return {
+    id = id,
+    status = status or "open",
+    thinking = thinking,
+    pending = pending or "",
+    operator_name = "Operator",
+    persona_name = "Reviewer",
+    turns = {
+      { who = "operator", body = "Legacy opener" },
+      {
+        who = "operator",
+        body = "not the displayed message",
+        messages = { { sender = "external", body = "External context" } },
+      },
+      { who = "agent", body = "Recorded reply" },
+    },
+  }
+end
+
+local function sidebar()
+  omp.sessions()
+  return api.nvim_get_current_buf()
+end
+
+local function open_chat()
+  omp.setup({ magi = true, magi_url = base })
+  local side = sidebar()
+  respond(request("/api/talks/page"), 200, page())
+  wait_for(function()
+    return has(side, "Web conversation")
+  end)
+  select_row("Web conversation")
+  return api.nvim_get_current_buf(), side
+end
+
+local T = test.new_set({
+  hooks = {
+    pre_case = function()
+      vim.cmd("silent! tabonly | silent! only | enew!")
+      requests, notices = {}, {}
+      package.loaded["omp_term.host"] = {
+        list = function()
+          return {}
+        end,
+      }
+      root = vim.fn.tempname()
+      vim.fn.mkdir(root, "p")
+      omp.config = vim.deepcopy(original.config)
+      omp.setup({ exe = "test-omp", opener = "enew", sessions_dir = root })
+      vim.notify = function(message)
+        notices[#notices + 1] = message
+      end
+      vim.system = function(args, opts, callback)
+        if args[1] == "test-omp" then
+          assert(args[2] == "collab" and args[3] == "list", "Magi must not launch or resume omp")
+          callback({ code = 0, stdout = '{"hosts":[]}' })
+        else
+          local url = args[#args]
+          assert(args[#args - 1] == "--url" and vim.startswith(url, base .. "/"), vim.inspect(args))
+          requests[#requests + 1] = { path = url:sub(#base + 1), body = opts.stdin, callback = callback }
+        end
+      end
+      vim.api.nvim_exec_autocmds("FocusGained", {})
+    end,
+    post_case = function()
+      for _, req in ipairs(requests) do
+        respond(req)
+      end
+      vim.cmd("silent! only | enew!")
+      for _, buf in ipairs(api.nvim_list_bufs()) do
+        if vim.bo[buf].filetype:match("^omp%-magi") then
+          api.nvim_buf_delete(buf, { force = true })
+        end
+      end
+      omp.config, vim.system, vim.notify = original.config, original.system, original.notify
+      package.loaded["omp_term.host"] = original.host
+      vim.fn.delete(root, "rf")
+    end,
+  },
+})
+
+T["disabled sidebar does not load Magi code or make Magi requests"] = function()
+  local loaded = package.loaded["omp_term.magi_client"]
+  local side = sidebar()
+  wait_for(function()
+    return has(side, "History") and has(side, "(none)")
+  end)
+  eq(has(side, "Magi Chats"), false)
+  eq(package.loaded["omp_term.magi_client"], loaded)
+  eq(requests, {})
+end
+
+T["lists Magi status and loads older chats with the advertised cursor"] = function()
+  omp.setup({ magi_url = base })
+  local side = sidebar()
+  local first = request("/api/talks/page")
+  key("r")
+  eq(requests, {})
+  respond(first, 200, page())
+  wait_for(function()
+    return has(side, "project · Decision needed · Merge approval")
+  end)
+  select_row("Older Magi chats")
+  respond(request("/api/talks/page?before=" .. vim.uri_encode("0123456789:17", "rfc3986")), 200, {
+    rows = {
+      {
+        id = "old-chat",
+        title = { text = "Earlier chat" },
+        repo = "/archive/project",
+        chat_status = { kind = "closed" },
+      },
+    },
+  })
+  wait_for(function()
+    return has(side, "Earlier chat")
+  end)
+  eq(has(side, "project · Closed"), true)
+  eq(has(side, "Older Magi chats"), false)
+end
+
+T["opens the full chat ID, renders live and persisted messages, and sends the multiline draft once"] = function()
+  local chat = open_chat()
+  eq(vim.bo[chat].modifiable, false)
+  respond(request(path .. "/core"), 200, core(true, "Already queued"))
+  respond(request(path .. "/live"), 200, { text = "Streaming reply", busy = true })
+  wait_for(function()
+    return has(chat, "Streaming reply") and has(chat, "Already queued")
+  end)
+  eq(has(chat, "Legacy opener"), true)
+  eq(has(chat, "External context"), true)
+  eq(has(chat, "not the displayed message"), false)
+  eq(has(chat, "Recorded reply"), true)
+  key("<CR>")
+  local draft = api.nvim_get_current_buf()
+  eq(vim.bo[draft].filetype, "omp-magi-prompt")
+  api.nvim_buf_set_lines(draft, 0, -1, false, { "First line", "Second line" })
+  key("<CR>")
+  local post = request(path .. "/say")
+  eq(vim.json.decode(post.body), { text = "First line\nSecond line" })
+  api.nvim_buf_set_lines(draft, 0, -1, false, { "Changed during submission" })
+  respond(post, 202, core(true, "First line\nSecond line"))
+  local read = request(path .. "/core")
+  eq(lines(draft), { "Changed during submission" })
+  respond(read, 200, core(true, "First line\nSecond line"))
+  respond(request(path .. "/live"), 204)
+  wait_for(function()
+    return not has(chat, "Streaming reply")
+  end)
+  eq(has(chat, "First line\nSecond line"), true)
+  eq(has(chat, "busy"), true)
+  key("q")
+  key("<CR>")
+  eq(api.nvim_get_current_buf(), draft)
+  eq(lines(draft), { "Changed during submission" })
+end
+
+T["keeps an uncertain draft through reconnect without replay and handles paused and closed chats"] = function()
+  local chat = open_chat()
+  respond(request(path .. "/core"), 200, core(false))
+  wait_for(function()
+    return has(chat, "Recorded reply")
+  end)
+  key("<CR>")
+  local draft = api.nvim_get_current_buf()
+  key("iRetain this<C-s><Esc>")
+  local post = request(path .. "/say")
+  eq(vim.json.decode(post.body), { text = "Retain this" })
+  respond(post)
+  local read = request(path .. "/core")
+  respond(read, 200, core(false, "Paused message"))
+  wait_for(function()
+    return has(chat, "Paused message")
+  end)
+  eq(has(chat, "delivery not confirmed"), true)
+  assert(notices[#notices]:find("delivery not confirmed", 1, true))
+  key("<CR>")
+  eq(lines(draft), { "Retain this" })
+  eq(
+    vim.iter(requests):any(function(req)
+      return req.path == path .. "/say"
+    end),
+    false
+  )
+  local closed_read = request(path .. "/core")
+  respond(closed_read, 200, core(false, nil, "closed"))
+  wait_for(function()
+    return has(chat, "closed")
+  end)
+  key("<CR>")
+  eq(lines(draft), { "Retain this" })
+  eq(
+    vim.iter(requests):any(function(req)
+      return req.path == path .. "/say"
+    end),
+    false
+  )
+end
+
+return T
