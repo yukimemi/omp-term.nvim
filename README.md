@@ -114,8 +114,8 @@ to choose one. An explicit `magi_url` must be a trusted HTTP(S) base URL and alw
 cannot connect. Magi web has no authentication; only use a server you trust. By default the section is disabled.
 
 The list shows each chat's title, repository, and Magi status. Select **Older Magi chats** to load another page.
-Enter on a chat opens its searchable, read-only transcript. Enter in the transcript opens a multiline prompt;
-Enter in Normal mode or `<C-s>` in Insert mode sends to the same conversation you see in Magi web. Use `q` to hide a
+Enter on a chat opens its searchable, read-only transcript. Enter in the transcript focuses the multiline prompt
+in Insert mode. Press `<C-s>` to send to the same conversation you see in Magi web, or press Esc then Enter. Use `q` to hide a
 buffer without losing its draft, or `:OmpMagiPrompt` and `:OmpMagiSend` when keymaps are disabled. A busy chat can queue
 another message; if it has a paused queue, resume or clear it from Magi web before sending. If delivery is uncertain,
 check the conversation before retrying: the draft is kept and never resent automatically.
@@ -203,8 +203,8 @@ The browser and Neovim then use the
 same running conversation; neither attaches to the other's terminal or restarts omp. If the exact session
 ID is not found, or the deck is unreachable, the plugin will not try to resume the transcript.
 
-The Direct chat buffer shows conversation history and live replies. Press Enter to open the multiline prompt,
-then Enter in Normal mode or `<C-s>` to send. While omp is busy, text is queued as a follow-up.
+The Direct chat buffer shows conversation history and live replies. Press Enter to focus the multiline prompt
+in Insert mode, then press `<C-s>` to send, or Esc then Enter. While omp is busy, text is queued as a follow-up.
 Use `<C-c>` in the chat to interrupt, or `q` to close a view without stopping omp. Without keymaps, use
 `:OmpDeckPrompt`, `:OmpDeckSend`, or `:OmpDeckAbort` in the corresponding buffer. Use the deck's browser chat
 for images, model picking and interactive dialogs.

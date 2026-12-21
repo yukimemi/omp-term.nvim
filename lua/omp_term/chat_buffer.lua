@@ -21,15 +21,22 @@ end
 
 function M.show_prompt(c)
   c.ensure_draft()
+  local tab = api.nvim_get_current_tabpage()
+  local prompt_win
   for _, win in ipairs(vim.fn.win_findbuf(c.draft)) do
-    if api.nvim_win_get_tabpage(win) == api.nvim_get_current_tabpage() then
-      api.nvim_set_current_win(win)
-      return
+    if api.nvim_win_get_tabpage(win) == tab then
+      prompt_win = win
+      break
     end
   end
-  vim.cmd("belowright " .. require("omp_term").config.prompt_height .. "split")
-  c.prompt_win = api.nvim_get_current_win()
-  api.nvim_win_set_buf(c.prompt_win, c.draft)
+  if prompt_win then
+    api.nvim_set_current_win(prompt_win)
+  else
+    vim.cmd("belowright " .. require("omp_term").config.prompt_height .. "split")
+    c.prompt_win = api.nvim_get_current_win()
+    api.nvim_win_set_buf(c.prompt_win, c.draft)
+  end
+  vim.cmd("startinsert!")
 end
 
 function M.render(c, lines, first)
