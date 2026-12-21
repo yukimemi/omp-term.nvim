@@ -519,7 +519,6 @@ local function new_chat(scope, row, scoped)
   }
   scoped[row.id] = c
   transcripts[c.buf] = c
-  vim.bo[c.buf].syntax = "markdown"
   api.nvim_buf_set_lines(c.buf, 0, -1, false, { "", "" })
   header(c)
 

@@ -327,6 +327,9 @@ local function render(view, list, paths, ids)
     vim.bo[view.buf].modifiable = true
     api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
     vim.bo[view.buf].modifiable = false
+  end
+  if changed or not vim.deep_equal(view.highlights, highlights) then
+    view.highlights = highlights
     api.nvim_buf_clear_namespace(view.buf, ns, 0, -1)
     for _, line in ipairs(headings) do
       api.nvim_buf_set_extmark(view.buf, ns, line, 0, { line_hl_group = "Title" })
