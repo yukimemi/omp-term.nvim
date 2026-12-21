@@ -7,6 +7,7 @@ local omp = require("omp_term")
 local chats = {}
 local transcripts = {}
 local empty = {}
+local ns = api.nvim_create_namespace("omp_term_magi_chat")
 
 local function notify(text)
   vim.notify("omp-magi: " .. text, vim.log.levels.WARN)
@@ -31,6 +32,10 @@ local function header(c, state)
     vim.bo[c.buf].modifiable = true
     api.nvim_buf_set_lines(c.buf, 0, 1, false, { line })
     vim.bo[c.buf].modifiable = false
+    c.header_mark = api.nvim_buf_set_extmark(c.buf, ns, 0, 0, {
+      id = c.header_mark,
+      line_hl_group = c.warning and "DiagnosticWarn" or "Title",
+    })
   end
 end
 
@@ -41,23 +46,33 @@ end
 local function provenance(talk, turn, message)
   local sender = message.sender or turn.sender
   if sender == "magi" then
-    return "Magi"
+    return "Magi", "DiagnosticHint"
   elseif sender == "external" then
-    return "External"
+    return "External", "Special"
   elseif sender == "operator" then
-    return label(talk.operator_name, "You")
+    return label(talk.operator_name, "You"), "DiagnosticOk"
   elseif sender == "persona" then
-    return label(talk.persona_name, "Assistant")
+    return label(talk.persona_name, "Assistant"), "DiagnosticInfo"
   elseif
     turn.posted_by
     or (turn.who == "agent" and type(message.body) == "string" and message.body:sub(1, 6) == "magi: ")
   then
-    return "Magi"
+    return "Magi", "DiagnosticHint"
+  elseif turn.who == "operator" then
+    return label(talk.operator_name, "You"), "DiagnosticOk"
   end
-  return turn.who == "operator" and label(talk.operator_name, "You") or label(talk.persona_name, "Assistant")
+  return label(talk.persona_name, "Assistant"), "DiagnosticInfo"
 end
 
-local function append_message(lines, talk, title, message)
+local function message_lines(title, text, group)
+  local lines = chat.lines_for(title, text)
+  if lines[1] then
+    lines[1] = { text = lines[1], group = group }
+  end
+  return lines
+end
+
+local function append_message(lines, talk, message, title, group)
   local display = message.display
   local facts = type(display) == "table" and type(display.facts) == "string" and display.facts
   local text = facts or type(message.body) == "string" and message.body or ""
@@ -83,7 +98,7 @@ local function append_message(lines, talk, title, message)
     end
     text = table.concat(parts, "\n")
   end
-  vim.list_extend(lines, chat.lines_for(title, text))
+  vim.list_extend(lines, message_lines(title, text, group))
 end
 
 local function history_lines(talk)
@@ -92,11 +107,11 @@ local function history_lines(talk)
     if type(turn) == "table" then
       local messages = list(turn.messages)
       if #messages == 0 then
-        append_message(lines, talk, provenance(talk, turn, turn), turn)
+        append_message(lines, talk, turn, provenance(talk, turn, turn))
       else
         for _, message in ipairs(messages) do
           if type(message) == "table" then
-            append_message(lines, talk, provenance(talk, turn, message), message)
+            append_message(lines, talk, message, provenance(talk, turn, message))
           end
         end
       end
@@ -112,21 +127,48 @@ local function queue_lines(talk)
     local operator = { who = "operator" }
     for _, message in ipairs(messages) do
       if type(message) == "table" then
-        append_message(lines, talk, "Queued · " .. provenance(talk, operator, message), message)
+        append_message(lines, talk, message, "Queued · " .. provenance(talk, operator, message), "DiagnosticWarn")
       end
     end
   else
-    append_message(lines, talk, "Queued", { body = talk.pending, attachments = talk.pending_attachments })
+    append_message(
+      lines,
+      talk,
+      { body = talk.pending, attachments = talk.pending_attachments },
+      "Queued",
+      "DiagnosticWarn"
+    )
   end
   return lines
 end
 
 local function common_prefix(a, b)
-  local count = 0
-  while count < #a and a[count + 1] == b[count + 1] do
-    count = count + 1
+  local limit = math.min(#a, #b)
+  for i = 1, limit do
+    local old, new = a[i], b[i]
+    if
+      old ~= new
+      and not (type(old) == "table" and type(new) == "table" and old.text == new.text and old.group == new.group)
+    then
+      return i - 1
+    end
   end
-  return count
+  return limit
+end
+
+local function render_from(c, lines, first)
+  api.nvim_buf_clear_namespace(c.buf, ns, first, -1)
+  local headings = {}
+  for i, line in ipairs(lines) do
+    if type(line) == "table" then
+      headings[i] = line.group
+      lines[i] = line.text
+    end
+  end
+  chat.render(c, lines, first)
+  for i, group in pairs(headings) do
+    api.nvim_buf_set_extmark(c.buf, ns, first + i - 1, 0, { end_col = #lines[i], hl_group = group })
+  end
 end
 
 local function render(c, history)
@@ -137,12 +179,12 @@ local function render(c, history)
   if history and history ~= c.history then
     local first = common_prefix(c.history, history)
     local lines = vim.list_slice(history, first + 1)
-    chat.render(c, vim.list_extend(lines, tail), 2 + first)
+    render_from(c, vim.list_extend(lines, tail), 2 + first)
     c.history = history
   elseif c.tail ~= tail then
     local first = common_prefix(c.tail, tail)
     if first ~= #c.tail or first ~= #tail then
-      chat.render(c, vim.list_slice(tail, first + 1), 2 + #c.history + first)
+      render_from(c, vim.list_slice(tail, first + 1), 2 + #c.history + first)
     end
   end
   c.tail = tail
@@ -218,7 +260,7 @@ local function apply_live(c, live)
     elseif text == "" and live.busy then
       text = "Working…"
     end
-    lines = chat.lines_for(label(c.persona_name, "Assistant") .. " · live", text)
+    lines = message_lines(label(c.persona_name, "Assistant") .. " · live", text, "DiagnosticInfo")
   end
   c.live = lines
   render(c)
@@ -477,6 +519,7 @@ local function new_chat(scope, row, scoped)
   }
   scoped[row.id] = c
   transcripts[c.buf] = c
+  vim.bo[c.buf].syntax = "markdown"
   api.nvim_buf_set_lines(c.buf, 0, -1, false, { "", "" })
   header(c)
 

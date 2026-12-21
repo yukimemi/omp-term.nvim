@@ -30,6 +30,14 @@ local status_hl = {
   idle = "DiagnosticOk",
   unknown = "Comment",
 }
+local magi_status_hl = {
+  needs_owner = "DiagnosticWarn",
+  needs_attention = "DiagnosticError",
+  on_hold = "DiagnosticHint",
+  working = "DiagnosticInfo",
+  completed = "DiagnosticOk",
+  idle = "DiagnosticOk",
+}
 local ns = api.nvim_create_namespace("omp_term_sessions")
 
 -- nvim_get_proc costs about 0.1 s per call on Windows, and a live process keeps its parent: published pid -> root
@@ -216,7 +224,10 @@ local function project(cwd)
 end
 
 local function render(view, list, paths, ids)
-  local lines, entries, headings, states = {}, {}, {}, {}
+  local lines, entries, headings, highlights = {}, {}, {}, {}
+  local function highlight(line, col, text, group)
+    highlights[line] = { col = col, end_col = col + #text, hl_group = group }
+  end
   local function heading(text)
     lines[#lines + 1] = text
     headings[#headings + 1] = #lines - 1
@@ -252,7 +263,7 @@ local function render(view, list, paths, ids)
     local visibility = c and (shown and "shown" or "hidden")
       or (h and "detached")
       or (collab and "collab" or "external")
-    states[#lines + 1] = state
+    highlight(#lines + 1, 2, state, status_hl[state])
     row(item, "● " .. name, state .. " · " .. visibility .. " · " .. project(s and s.cwd or cwd))
   end
   if #list == 0 then
@@ -263,17 +274,22 @@ local function render(view, list, paths, ids)
     lines[#lines + 1] = ""
     heading("Magi Chats")
     if magi.error then
-      lines[#lines + 1] = "  " .. sessions.label(magi.error)
+      local message = sessions.label(magi.error)
+      highlight(#lines, 2, message, "DiagnosticError")
+      lines[#lines + 1] = "  " .. message
     end
     local seen = {}
     for _, page in ipairs({ magi.head or {}, magi.history }) do
       for _, chat in ipairs(page) do
         if not seen[chat.id] then
           seen[chat.id] = true
+          local prefix = sessions.label(chat.repo) .. " · "
+          local reason = sessions.label(chat.reason)
+          highlight(#lines + 1, 2 + #prefix, chat.status, magi_status_hl[chat.status_kind] or "Comment")
           row(
             { key = "magi-chat:" .. chat.id, magi_chat = chat },
             "◇ " .. sessions.label(chat.title),
-            sessions.label(chat.repo .. " · " .. chat.status)
+            prefix .. chat.status .. (reason ~= "" and " · " .. reason or "")
           )
         end
       end
@@ -315,8 +331,8 @@ local function render(view, list, paths, ids)
     for _, line in ipairs(headings) do
       api.nvim_buf_set_extmark(view.buf, ns, line, 0, { line_hl_group = "Title" })
     end
-    for line, state in pairs(states) do
-      api.nvim_buf_set_extmark(view.buf, ns, line, 2, { end_col = 2 + #state, hl_group = status_hl[state] })
+    for line, mark in pairs(highlights) do
+      api.nvim_buf_set_extmark(view.buf, ns, line, mark.col, { end_col = mark.end_col, hl_group = mark.hl_group })
     end
   end
   local target = math.min(cursor[1], #lines)
