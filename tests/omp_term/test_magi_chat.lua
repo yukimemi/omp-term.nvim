@@ -208,6 +208,38 @@ T["lists Magi status and loads older chats with the advertised cursor"] = functi
   eq(has(side, "Older Magi chats"), false)
 end
 
+T["updates the highlighted Magi status even when the row text stays the same"] = function()
+  omp.setup({ magi_url = base })
+  local side = sidebar()
+  local data = page()
+  local row = data.rows[1]
+  row.chat_status.reason = "Completed"
+  respond(request("/api/talks/page"), 200, data)
+  wait_for(function()
+    return has(side, "project · Decision needed · Completed")
+  end)
+  local function highlighted(group)
+    local ns = api.nvim_get_namespaces().omp_term_sessions
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(side, ns, 0, -1, { details = true })) do
+      local detail = mark[4]
+      if detail.hl_group == group then
+        return lines(side)[mark[2] + 1]:sub(mark[3] + 1, detail.end_col)
+      end
+    end
+  end
+  eq(highlighted("DiagnosticWarn"), "Decision needed")
+  local before = lines(side)
+  row.repo = "project · Decision needed"
+  row.chat_status = { kind = "completed" }
+  key("r")
+  respond(request("/api/talks/page"), 200, data)
+  wait_for(function()
+    return highlighted("DiagnosticOk") == "Completed"
+  end)
+  eq(highlighted("DiagnosticWarn"), nil)
+  eq(lines(side), before)
+end
+
 T["falls back to the unpaginated talk list only when the head endpoint returns 404"] = function()
   omp.setup({ magi_url = base })
   local side = sidebar()

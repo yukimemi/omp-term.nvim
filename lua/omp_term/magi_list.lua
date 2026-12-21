@@ -45,7 +45,9 @@ local function row(talk)
     id = id,
     title = title or purpose or id,
     repo = repo and (repo:match("([^/\\]+)[/\\]*$") or repo) or "Unknown repo",
-    status = (labels[status] or "Unknown") .. (reason and " · " .. reason or ""),
+    status = labels[status] or "Unknown",
+    status_kind = status,
+    reason = reason,
   }
 end
 
