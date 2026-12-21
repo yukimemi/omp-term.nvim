@@ -3,12 +3,12 @@ if exists('b:current_syntax')
 endif
 
 syntax region ompMagiBold start=/\*\*/ skip=/\\./ end=/\*\*/ oneline
-syntax region ompMagiItalic start=/\%(\*\)\@<!\*\%(\*\)\@!/ skip=/\\./ end=/\*/ oneline
+syntax region ompMagiItalic start=/\%(\*\)\@<!\*\ze[^*[:space:]]/ skip=/\\./ end=/\S\zs\*/ oneline
 syntax region ompMagiCode start=/\%(`\)\@<!`\%(`\)\@!/ end=/`/ oneline
 syntax match ompMagiLink /\[[^][]\+\]([^()]\+)/
 
-highlight default ompMagiBold cterm=bold gui=bold
-highlight default ompMagiItalic cterm=italic gui=italic
+highlight default link ompMagiBold @markup.strong
+highlight default link ompMagiItalic @markup.italic
 highlight default link ompMagiCode String
 highlight default link ompMagiLink Underlined
 
