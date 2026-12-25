@@ -3,7 +3,7 @@ local api = vim.api
 local http = require("omp_term.http")
 local chat_buffer = require("omp_term.chat_buffer")
 local request, decode = http.request, http.decode
-local chats = {}
+local chats, transcripts = {}, {}
 local prefix = ("nvim-%d-%s-"):format(vim.fn.getpid(), vim.uv.hrtime())
 local serial = 0
 
@@ -295,13 +295,13 @@ end
 local draft_cleanup_queued = false
 api.nvim_create_autocmd({ "BufEnter", "BufWinLeave", "WinClosed" }, {
   callback = function()
-    if draft_cleanup_queued or not next(chats) then
+    if draft_cleanup_queued or not next(transcripts) then
       return
     end
     draft_cleanup_queued = true
     vim.schedule(function()
       draft_cleanup_queued = false
-      for _, c in pairs(chats) do
+      for _, c in pairs(transcripts) do
         if c.draft and api.nvim_buf_is_valid(c.draft) then
           local drafts = vim.fn.win_findbuf(c.draft)
           if drafts[1] then
@@ -337,6 +337,7 @@ local function open(url, id, session)
       reload_at = 0,
     }
     chats[key] = c
+    transcripts[c.buf] = c
     api.nvim_buf_set_lines(c.buf, 0, -1, false, { "", "" })
     status(c, "connecting…")
     local function command(buf, name, fn)
@@ -400,6 +401,7 @@ local function open(url, id, session)
       once = true,
       callback = function()
         c.closed = true
+        transcripts[c.buf] = nil
         if chats[key] == c then
           chats[key] = nil
         end

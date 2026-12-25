@@ -705,12 +705,25 @@ function M.open_content(opener)
   -- cannot replace the sidebar. Drop the staging split if the opener made its own.
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
-  local win = api.nvim_open_win(buf, true, { split = "right", win = view.win })
+  local ok, win = pcall(api.nvim_open_win, buf, true, { split = "right", win = view.win })
+  if ok then
+    api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
+  else
+    api.nvim_buf_delete(buf, { force = true })
+    if not tostring(win):find("E36:", 1, true) then
+      error(win, 0)
+    end
+    -- A narrow editor may still have room for a new tab, even if it cannot split.
+    vim.cmd("tabnew")
+    win = api.nvim_get_current_win()
+  end
   reset_window_options()
-  api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
-  vim.cmd(opener)
-  if api.nvim_get_current_win() ~= win and api.nvim_win_is_valid(win) then
+  local opened, err = pcall(vim.cmd, opener)
+  if api.nvim_win_is_valid(win) and (not opened or api.nvim_get_current_win() ~= win) then
     api.nvim_win_hide(win)
+  end
+  if not opened then
+    error(err, 0)
   end
 end
 

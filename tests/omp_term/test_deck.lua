@@ -3,6 +3,7 @@ local omp = require("omp_term")
 local test = require("mini.test")
 local eq = test.expect.equality
 local original = { config = omp.config, system = vim.system, notify = vim.notify, home = uv.os_homedir }
+local winminwidth, winwidth = vim.o.winminwidth, vim.o.winwidth
 local session = { id = "omp-session", name = "Direct conversation" }
 local selections =
   { { id = "direct-other", sessionId = "omp-session-other" }, { id = "direct-target", sessionId = session.id } }
@@ -145,6 +146,8 @@ local T = test.new_set({
       vim.cmd("runtime plugin/omp_term.lua")
     end,
     post_case = function()
+      vim.o.winminwidth = winminwidth
+      vim.o.winwidth = winwidth
       vim.cmd("silent! tabonly! | silent! only! | enew!")
       for _, buf in ipairs(api.nvim_list_bufs()) do
         if api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype:match("^omp%-deck") then
@@ -242,7 +245,7 @@ T["opens beside the sidebar when the tab modifier does not create a window"] = f
   check_same_tab_opener("tab enew")
 end
 
-local function check_tab_opener(opener, close_origin)
+local function check_tab_opener(opener, close_origin, narrow)
   omp.setup({ deck = true, opener = opener })
   local tab = api.nvim_get_current_tabpage()
   local origin = api.nvim_get_current_win()
@@ -250,6 +253,10 @@ local function check_tab_opener(opener, close_origin)
   local side_buf = api.nvim_win_get_buf(side)
   if close_origin then
     api.nvim_win_close(origin, false)
+  end
+  if narrow then
+    vim.o.winwidth = vim.o.columns
+    vim.o.winminwidth = math.floor(vim.o.columns / 2) + 1
   end
 
   key("<CR>")
@@ -270,6 +277,21 @@ end
 
 T["honors tabnew when the sidebar is the only window"] = function()
   check_tab_opener("tabnew", true)
+end
+
+T["honors tabnew when the sidebar is the only window and cannot split"] = function()
+  check_tab_opener("tabnew", true, true)
+end
+
+T["leaves just the sidebar when a configured opener fails"] = function()
+  omp.setup({ deck = true, opener = "throw 'opener failed'" })
+  local origin = api.nvim_get_current_win()
+  local side = sidebar()
+  api.nvim_win_close(origin, false)
+  local ok, err = pcall(omp.open_window)
+  eq(ok, false)
+  eq(tostring(err):find("opener failed", 1, true) ~= nil, true)
+  eq(api.nvim_tabpage_list_wins(0), { side })
 end
 
 T["honors the tab modifier when the sidebar is the only window"] = function()
@@ -314,6 +336,37 @@ T["reuses the current tab with enew and hides only the draft whose transcript cl
   end)
   eq(api.nvim_win_get_buf(first_draft), draft_buf)
   eq(text(draft_buf), "Preserved across tabs")
+end
+
+T["still hides drafts belonging to a replaced Direct chat"] = function()
+  omp.setup({ deck = true })
+  local side = sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  local old_win, old_chat = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  key("<CR>")
+  local draft_win = api.nvim_get_current_win()
+  switched = true
+  wait_for(function()
+    return text(old_chat):find("deck changed conversations", 1, true)
+  end)
+
+  switched = false
+  vim.cmd.tabnew()
+  sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  eq(api.nvim_get_current_buf() ~= old_chat, true)
+  api.nvim_set_current_win(old_win)
+  key("q")
+  wait_for(function()
+    return not api.nvim_win_is_valid(draft_win)
+  end)
+  eq(api.nvim_win_is_valid(side), true)
 end
 
 T["rebuilds state from replay and survives deleting the chat or draft buffer"] = function()
