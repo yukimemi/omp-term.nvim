@@ -695,8 +695,32 @@ local function reset_window_options()
   vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline<")
 end
 
+local function set_sidebar_window_options(win)
+  local opts = vim.wo[win]
+  opts.winfixwidth = true
+  opts.number = false
+  opts.relativenumber = false
+  opts.signcolumn = "no"
+  opts.wrap = false
+  opts.cursorline = true
+end
+
 local function no_split_room(err)
   return tostring(err):find("E36:", 1, true) ~= nil
+end
+
+local function reopen_sidebar(view)
+  local target = api.nvim_tabpage_get_win(view.tab)
+  local width = require("omp_term").config.sessions_width
+  local ok, win = pcall(api.nvim_win_call, target, function()
+    return api.nvim_open_win(view.buf, false, { split = "left", win = -1, width = width })
+  end)
+  if ok then
+    view.win = win
+    set_sidebar_window_options(win)
+  elseif not no_split_room(win) then
+    error(win, 0)
+  end
 end
 
 local function open_side_split(view)
@@ -735,6 +759,9 @@ function M.open_content(opener)
   local opened, err = pcall(vim.cmd, opener)
   view.opening_content = opening
   if api.nvim_buf_is_valid(view.buf) then
+    if not api.nvim_win_is_valid(view.win) and views[view.tab] == view and api.nvim_tabpage_is_valid(view.tab) then
+      reopen_sidebar(view)
+    end
     if api.nvim_win_is_valid(view.win) then
       if api.nvim_win_get_buf(view.win) ~= view.buf then
         api.nvim_win_set_buf(view.win, view.buf)
@@ -742,12 +769,15 @@ function M.open_content(opener)
       vim.wo[view.win].winfixbuf = locked
     end
     vim.bo[view.buf].bufhidden = hidden
+    if not api.nvim_win_is_valid(view.win) and hidden == "wipe" and #vim.fn.win_findbuf(view.buf) == 0 then
+      api.nvim_buf_delete(view.buf, { force = true })
+    end
   end
 
-  local dest = visible()
-  if not opened and (dest ~= view or not no_split_room(err)) then
+  if not opened and not no_split_room(err) then
     error(err, 0)
   end
+  local dest = visible()
   if dest and api.nvim_get_current_win() == dest.win and not from_sidebar(dest) then
     open_side_split(dest)
   end
@@ -887,12 +917,7 @@ function M.toggle()
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].filetype = "omp-sessions"
   vim.bo[buf].modifiable = false
-  vim.wo[win].winfixwidth = true
-  vim.wo[win].number = false
-  vim.wo[win].relativenumber = false
-  vim.wo[win].signcolumn = "no"
-  vim.wo[win].wrap = false
-  vim.wo[win].cursorline = true
+  set_sidebar_window_options(win)
   view = { tab = tab, win = win, buf = buf, origin = origin, entries = {} }
   views[tab] = view
   local function map(key, callback, desc)

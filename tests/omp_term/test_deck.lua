@@ -303,6 +303,34 @@ T["uses the original editor when the opener returns to the sidebar"] = function(
   eq(api.nvim_win_get_buf(side), side_buf)
 end
 
+local function check_closed_sidebar(opener)
+  omp.setup({ opener = opener })
+  local tab, origin = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
+  vim.cmd.OmpSessions()
+  local side_buf = api.nvim_get_current_buf()
+
+  omp.open_window()
+
+  local wins = vim.fn.win_findbuf(side_buf)
+  eq(#wins, 1)
+  eq(api.nvim_win_get_tabpage(wins[1]), tab)
+  eq(api.nvim_win_get_position(wins[1])[2], 0)
+  eq(#api.nvim_tabpage_list_wins(tab), 2)
+  return tab, origin
+end
+
+T["restores the sidebar when an opener closes the other windows"] = function()
+  local tab, origin = check_closed_sidebar("only | enew")
+  eq(api.nvim_get_current_tabpage(), tab)
+  eq(api.nvim_get_current_win(), origin)
+end
+
+T["restores a closed sidebar in its original tab without leaving the destination tab"] = function()
+  local tab = check_closed_sidebar("only | tabnew")
+  eq(api.nvim_get_current_tabpage() ~= tab, true)
+  eq(#api.nvim_tabpage_list_wins(0), 1)
+end
+
 local function check_tab_opener(opener, close_origin, narrow)
   omp.setup({ deck = true, opener = opener })
   local tab = api.nvim_get_current_tabpage()
@@ -339,6 +367,24 @@ end
 
 T["honors tabnew when the sidebar is the only window and cannot split"] = function()
   check_tab_opener("tabnew", true, true)
+end
+
+T["uses the opener's new tab when a subsequent split cannot fit"] = function()
+  omp.setup({ opener = "tabnew | botright vsplit" })
+  local tab, origin = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_win_close(origin, false)
+  vim.o.winwidth = vim.o.columns
+  vim.o.winminwidth = math.floor(vim.o.columns / 2) + 1
+
+  omp.open_window()
+
+  eq(api.nvim_get_current_tabpage() ~= tab, true)
+  eq(#api.nvim_list_tabpages(), 2)
+  eq(api.nvim_tabpage_list_wins(tab), { side })
+  eq(api.nvim_win_get_buf(side), side_buf)
+  eq(#api.nvim_tabpage_list_wins(0), 1)
 end
 
 T["uses a new tab when the default split cannot fit"] = function()
