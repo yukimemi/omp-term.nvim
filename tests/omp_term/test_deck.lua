@@ -216,8 +216,9 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
   end)
 end
 
-T["opens beside the sidebar with enew after its original window closes"] = function()
-  omp.setup({ deck = true })
+local function check_same_tab_opener(opener)
+  omp.setup({ deck = true, opener = opener })
+  local tab = api.nvim_get_current_tabpage()
   local origin = api.nvim_get_current_win()
   local side = sidebar()
   local side_buf = api.nvim_win_get_buf(side)
@@ -227,9 +228,18 @@ T["opens beside the sidebar with enew after its original window closes"] = funct
   wait_for(function()
     return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
   end)
+  eq(api.nvim_get_current_tabpage(), tab)
   eq(api.nvim_win_get_buf(side), side_buf)
   eq(api.nvim_win_get_position(side)[2], 0)
   eq(api.nvim_win_get_position(0)[2] > 0, true)
+end
+
+T["opens beside the sidebar with enew after its original window closes"] = function()
+  check_same_tab_opener("enew")
+end
+
+T["opens beside the sidebar when the tab modifier does not create a window"] = function()
+  check_same_tab_opener("tab enew")
 end
 
 local function check_tab_opener(opener, close_origin)
@@ -249,6 +259,9 @@ local function check_tab_opener(opener, close_origin)
   eq(api.nvim_get_current_tabpage() ~= tab, true)
   eq(api.nvim_win_get_tabpage(side), tab)
   eq(api.nvim_win_get_buf(side), side_buf)
+  if close_origin then
+    eq(api.nvim_tabpage_list_wins(tab), { side })
+  end
 end
 
 T["honors a tab-opening opener without replacing the sidebar"] = function()
@@ -261,6 +274,10 @@ end
 
 T["honors the tab modifier when the sidebar is the only window"] = function()
   check_tab_opener("tab split", true)
+end
+
+T["honors tabnew after a preceding command when the sidebar is the only window"] = function()
+  check_tab_opener("silent echo '' | tabnew", true)
 end
 
 T["reuses the current tab with enew and hides only the draft whose transcript closes"] = function()

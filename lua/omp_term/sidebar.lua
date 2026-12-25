@@ -701,15 +701,17 @@ function M.open_content(opener)
     vim.cmd(opener)
     return
   end
-  local cmd = api.nvim_parse_cmd(opener, {})
-  if cmd.mods.tab >= 0 or cmd.cmd == "tabnew" or cmd.cmd == "tabedit" or cmd.cmd == "tabfind" then
-    vim.cmd(opener)
-    return
-  end
-  -- The sidebar is the only split. An opener such as `enew` would replace it.
-  vim.cmd("rightbelow vnew")
+  -- Run the opener in a content window so even a command that reuses its window
+  -- cannot replace the sidebar. Drop the staging split if the opener made its own.
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  local win = api.nvim_open_win(buf, true, { split = "right", win = view.win })
   reset_window_options()
   api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
+  vim.cmd(opener)
+  if api.nvim_get_current_win() ~= win and api.nvim_win_is_valid(win) then
+    api.nvim_win_hide(win)
+  end
 end
 
 local function warn_external()
