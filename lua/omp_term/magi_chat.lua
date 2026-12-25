@@ -584,7 +584,7 @@ function M.open(scope, row)
   if win then
     api.nvim_set_current_win(win)
   else
-    vim.cmd(omp.config.opener)
+    omp.open_window()
     api.nvim_win_set_buf(0, c.buf)
     api.nvim_win_set_cursor(0, { api.nvim_buf_line_count(c.buf), 0 })
   end

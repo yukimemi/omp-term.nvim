@@ -78,7 +78,8 @@ external Collab hosts (such as those started by omp-deck), and saved sessions ow
 (including omp-deck Direct sessions). History shows the most recently modified saved sessions across projects,
 with the session title (or first prompt) and project name. Empty transcripts are omitted from History.
 Collab guests and their published original session share one Running entry when the replica identifies its parent;
-selecting it prefers an existing console.
+selecting it prefers an existing console. Opening a session leaves the sidebar visible. If the sidebar is the only
+split left, the session opens in a new split to its right, even with `opener = "enew"`.
 
 Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.
 The sidebar polls `omp collab list --json` asynchronously while visible in the current tab and Neovim has focus,

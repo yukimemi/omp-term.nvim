@@ -675,16 +675,36 @@ api.nvim_create_autocmd({ "TabEnter", "WinClosed", "BufWinEnter", "BufWinLeave",
 })
 
 local function from_sidebar(view)
-  if api.nvim_win_is_valid(view.origin) and api.nvim_win_get_tabpage(view.origin) == view.tab then
+  if
+    api.nvim_win_is_valid(view.origin)
+    and api.nvim_win_get_tabpage(view.origin) == view.tab
+    and api.nvim_win_get_config(view.origin).relative == ""
+  then
     api.nvim_set_current_win(view.origin)
-    return
+    return true
   end
   for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
     if win ~= view.win and api.nvim_win_get_config(win).relative == "" then
       api.nvim_set_current_win(win)
-      return
+      return true
     end
   end
+end
+
+local function reset_window_options()
+  vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline<")
+end
+
+function M.open_content(opener)
+  local view = visible()
+  if not view or api.nvim_get_current_win() ~= view.win or from_sidebar(view) then
+    vim.cmd(opener)
+    return
+  end
+  -- The sidebar is the only split. An opener such as `enew` would replace it.
+  vim.cmd("rightbelow vnew")
+  reset_window_options()
+  api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
 end
 
 local function warn_external()
@@ -803,7 +823,7 @@ function M.toggle()
     if #api.nvim_tabpage_list_wins(tab) == 1 then
       api.nvim_win_call(view.win, function()
         vim.cmd("enew")
-        vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline<")
+        reset_window_options()
       end)
     else
       api.nvim_win_close(view.win, false)

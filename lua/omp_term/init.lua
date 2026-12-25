@@ -64,6 +64,14 @@ function M.setup(opts)
   end
 end
 
+function M.open_window()
+  if vim.bo.filetype == "omp-sessions" then
+    require("omp_term.sidebar").open_content(M.config.opener)
+  else
+    vim.cmd(M.config.opener)
+  end
+end
+
 ---@return string
 function M.exe()
   if M.config.exe then

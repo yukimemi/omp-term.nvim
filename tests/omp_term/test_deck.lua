@@ -145,7 +145,7 @@ local T = test.new_set({
       vim.cmd("runtime plugin/omp_term.lua")
     end,
     post_case = function()
-      vim.cmd("silent! only! | enew!")
+      vim.cmd("silent! tabonly! | silent! only! | enew!")
       for _, buf in ipairs(api.nvim_list_bufs()) do
         if api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype:match("^omp%-deck") then
           api.nvim_buf_delete(buf, { force = true })
@@ -214,6 +214,42 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
   wait_for(function()
     return text(chat):find("deck changed conversations", 1, true)
   end)
+end
+
+T["opens beside the sidebar with enew after its original window closes"] = function()
+  omp.setup({ deck = true })
+  local origin = api.nvim_get_current_win()
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+  api.nvim_win_close(origin, false)
+
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  eq(api.nvim_win_get_buf(side), side_buf)
+  eq(api.nvim_win_get_position(side)[2], 0)
+  eq(api.nvim_win_get_position(0)[2] > 0, true)
+end
+
+T["opens a chat in the sidebar's tab even when the same chat is visible in another tab"] = function()
+  omp.setup({ deck = true })
+  sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck"
+  end)
+  local chat = api.nvim_get_current_buf()
+
+  vim.cmd.tabnew()
+  local tab = api.nvim_get_current_tabpage()
+  local side = sidebar()
+  key("<CR>")
+  wait_for(function()
+    return api.nvim_get_current_buf() == chat
+  end)
+  eq(api.nvim_get_current_tabpage(), tab)
+  eq(vim.bo[api.nvim_win_get_buf(side)].filetype, "omp-sessions")
 end
 
 T["rebuilds state from replay and survives deleting the chat or draft buffer"] = function()

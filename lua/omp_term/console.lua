@@ -357,7 +357,7 @@ local function open_window(buf)
   if owner_win then
     vim.api.nvim_set_current_win(owner_win)
   end
-  vim.cmd(cfg().opener)
+  require("omp_term").open_window()
   local win = vim.api.nvim_get_current_win()
   buf = buf or vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(win, buf)

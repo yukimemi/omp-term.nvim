@@ -401,11 +401,11 @@ local function open(url, id, session)
       end,
     })
   end
-  local wins = vim.fn.win_findbuf(c.buf)
-  if wins[1] then
-    api.nvim_set_current_win(wins[1])
+  local win = require("omp_term.console").win_of(c.buf)
+  if win then
+    api.nvim_set_current_win(win)
   else
-    vim.cmd(require("omp_term").config.opener)
+    require("omp_term").open_window()
     api.nvim_win_set_buf(0, c.buf)
     api.nvim_win_set_cursor(0, { api.nvim_buf_line_count(c.buf), 0 })
   end
