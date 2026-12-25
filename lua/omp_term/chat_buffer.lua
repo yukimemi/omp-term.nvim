@@ -33,8 +33,7 @@ function M.show_prompt(c)
     api.nvim_set_current_win(prompt_win)
   else
     vim.cmd("belowright " .. require("omp_term").config.prompt_height .. "split")
-    c.prompt_win = api.nvim_get_current_win()
-    api.nvim_win_set_buf(c.prompt_win, c.draft)
+    api.nvim_win_set_buf(0, c.draft)
   end
   vim.cmd("startinsert!")
 end

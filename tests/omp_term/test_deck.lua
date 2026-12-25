@@ -232,12 +232,9 @@ T["opens beside the sidebar with enew after its original window closes"] = funct
   eq(api.nvim_win_get_position(0)[2] > 0, true)
 end
 
-T["opens a Direct chat beside the sidebar and editor with a tab-opening console opener"] = function()
+T["honors a tab-opening opener without replacing the sidebar"] = function()
   omp.setup({ deck = true, opener = "tabnew" })
   local tab = api.nvim_get_current_tabpage()
-  local tabs = api.nvim_list_tabpages()
-  local origin = api.nvim_get_current_win()
-  local origin_buf = api.nvim_get_current_buf()
   local side = sidebar()
   local side_buf = api.nvim_win_get_buf(side)
 
@@ -245,13 +242,11 @@ T["opens a Direct chat beside the sidebar and editor with a tab-opening console 
   wait_for(function()
     return vim.bo.filetype == "omp-deck"
   end)
-  eq(api.nvim_get_current_tabpage(), tab)
-  eq(api.nvim_list_tabpages(), tabs)
+  eq(api.nvim_get_current_tabpage() ~= tab, true)
   eq(api.nvim_win_get_buf(side), side_buf)
-  eq(api.nvim_win_get_buf(origin), origin_buf)
 end
 
-T["opens a chat in the sidebar's tab even when the same chat is visible in another tab"] = function()
+T["reuses the current tab with enew and hides only the draft whose transcript closes"] = function()
   omp.setup({ deck = true })
   sidebar()
   key("<CR>")
@@ -259,16 +254,32 @@ T["opens a chat in the sidebar's tab even when the same chat is visible in anoth
     return vim.bo.filetype == "omp-deck"
   end)
   local chat = api.nvim_get_current_buf()
+  key("<CR>")
+  local first_draft = api.nvim_get_current_win()
+  local draft_buf = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(draft_buf, 0, -1, false, { "Preserved across tabs" })
 
   vim.cmd.tabnew()
   local tab = api.nvim_get_current_tabpage()
+  local origin = api.nvim_get_current_win()
   local side = sidebar()
   key("<CR>")
   wait_for(function()
     return api.nvim_get_current_buf() == chat
   end)
   eq(api.nvim_get_current_tabpage(), tab)
+  eq(api.nvim_get_current_win(), origin)
   eq(vim.bo[api.nvim_win_get_buf(side)].filetype, "omp-sessions")
+  key("<CR>")
+  local second_draft = api.nvim_get_current_win()
+  eq(api.nvim_get_current_buf(), draft_buf)
+  api.nvim_set_current_win(origin)
+  key("q")
+  wait_for(function()
+    return not api.nvim_win_is_valid(second_draft)
+  end)
+  eq(api.nvim_win_get_buf(first_draft), draft_buf)
+  eq(text(draft_buf), "Preserved across tabs")
 end
 
 T["rebuilds state from replay and survives deleting the chat or draft buffer"] = function()
