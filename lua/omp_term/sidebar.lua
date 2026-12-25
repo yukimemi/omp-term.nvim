@@ -695,14 +695,11 @@ local function reset_window_options()
   vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline<")
 end
 
-function M.open_content(opener)
-  local view = visible()
-  if not view or api.nvim_get_current_win() ~= view.win or from_sidebar(view) then
-    vim.cmd(opener)
-    return
-  end
-  -- Run the opener in a content window so even a command that reuses its window
-  -- cannot replace the sidebar. Drop the staging split if the opener made its own.
+local function no_split_room(err)
+  return tostring(err):find("E36:", 1, true) ~= nil
+end
+
+local function stage_content(view)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   local ok, win = pcall(api.nvim_open_win, buf, true, { split = "right", win = view.win })
@@ -710,7 +707,7 @@ function M.open_content(opener)
     api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
   else
     api.nvim_buf_delete(buf, { force = true })
-    if not tostring(win):find("E36:", 1, true) then
+    if not no_split_room(win) then
       error(win, 0)
     end
     -- A narrow editor may still have room for a new tab, even if it cannot split.
@@ -718,8 +715,53 @@ function M.open_content(opener)
     win = api.nvim_get_current_win()
   end
   reset_window_options()
+  return win
+end
+
+local function standalone_split(opener)
+  local ok, cmd = pcall(api.nvim_parse_cmd, opener, {})
+  return ok and (cmd.cmd == "split" or cmd.cmd == "vsplit") and #cmd.args == 0 and cmd.nextcmd == ""
+end
+
+function M.open_content(opener)
+  local view = visible()
+  if not view or api.nvim_get_current_win() ~= view.win then
+    vim.cmd(opener)
+    return
+  end
+  local win
+  if not from_sidebar(view) then
+    -- A bare split can create the content window itself without needing a third slot.
+    if standalone_split(opener) then
+      local opened, err = pcall(vim.cmd, opener)
+      if opened then
+        local dest = api.nvim_get_current_win()
+        if dest == view.win then
+          stage_content(view)
+        else
+          reset_window_options()
+          if
+            api.nvim_get_current_tabpage() == view.tab
+            and api.nvim_win_get_position(dest)[2] ~= api.nvim_win_get_position(view.win)[2]
+          then
+            api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
+          end
+        end
+        return
+      elseif not no_split_room(err) then
+        error(err, 0)
+      end
+    end
+    win = stage_content(view)
+  end
   local opened, err = pcall(vim.cmd, opener)
-  if api.nvim_win_is_valid(win) and (not opened or api.nvim_get_current_win() ~= win) then
+  if opened and api.nvim_get_current_win() == view.win then
+    if win and api.nvim_win_is_valid(win) then
+      api.nvim_set_current_win(win)
+    elseif not from_sidebar(view) then
+      stage_content(view)
+    end
+  elseif win and api.nvim_win_is_valid(win) and (not opened or api.nvim_get_current_win() ~= win) then
     api.nvim_win_hide(win)
   end
   if not opened then

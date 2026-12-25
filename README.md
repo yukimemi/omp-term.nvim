@@ -78,7 +78,7 @@ external Collab hosts (such as those started by omp-deck), and saved sessions ow
 (including omp-deck Direct sessions). History shows the most recently modified saved sessions across projects,
 with the session title (or first prompt) and project name. Empty transcripts are omitted from History.
 Collab guests and their published original session share one Running entry when the replica identifies its parent;
-selecting it prefers an existing console. Opening a session uses the configured `opener` outside the sidebar.
+selecting it prefers an existing console. Opening a session uses the configured `opener` without replacing the sidebar.
 If the sidebar is the only split left, commands that reuse their window, such as `enew`, open the session in a split
 to the sidebar's right (or a new tab if there is no room to split). An opener that creates its own window,
 such as `tabnew`, still uses that window instead.

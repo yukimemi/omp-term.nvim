@@ -219,7 +219,7 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
   end)
 end
 
-local function check_same_tab_opener(opener)
+local function check_same_tab_opener(opener, two_columns_only)
   omp.setup({ deck = true, opener = opener })
   local tab = api.nvim_get_current_tabpage()
   local origin = api.nvim_get_current_win()
@@ -227,12 +227,18 @@ local function check_same_tab_opener(opener)
   local side_buf = api.nvim_win_get_buf(side)
   api.nvim_win_close(origin, false)
 
+  if two_columns_only then
+    vim.o.winwidth = math.floor(vim.o.columns * 3 / 8)
+    vim.o.winminwidth = vim.o.winwidth
+  end
+
   key("<CR>")
   wait_for(function()
     return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
   end)
   eq(api.nvim_get_current_tabpage(), tab)
   eq(api.nvim_win_get_buf(side), side_buf)
+  eq(#api.nvim_tabpage_list_wins(tab), 2)
   eq(api.nvim_win_get_position(side)[2], 0)
   eq(api.nvim_win_get_position(0)[2] > 0, true)
 end
@@ -243,6 +249,28 @@ end
 
 T["opens beside the sidebar when the tab modifier does not create a window"] = function()
   check_same_tab_opener("tab enew")
+end
+
+T["opens with the default opener when there is room for only two columns"] = function()
+  check_same_tab_opener(original.config.opener, true)
+end
+
+T["uses the content split when the opener returns to the lone sidebar"] = function()
+  check_same_tab_opener("wincmd p")
+end
+
+T["uses the original editor when the opener returns to the sidebar"] = function()
+  omp.setup({ deck = true, opener = "wincmd p" })
+  local origin = api.nvim_get_current_win()
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  eq(api.nvim_get_current_win(), origin)
+  eq(api.nvim_win_get_buf(side), side_buf)
 end
 
 local function check_tab_opener(opener, close_origin, narrow)
