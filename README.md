@@ -80,8 +80,8 @@ with the session title (or first prompt) and project name. Empty transcripts are
 Collab guests and their published original session share one Running entry when the replica identifies its parent;
 selecting it prefers an existing console. Opening a session uses the configured `opener` without replacing the sidebar.
 If the sidebar is the only split left, commands that reuse their window, such as `enew`, open the session in a split
-to the sidebar's right (or a new tab if there is no room to split). An opener that creates its own window,
-such as `tabnew`, still uses that window instead.
+to the sidebar's right. If the configured split cannot fit, the session uses an available content split or a new tab.
+An opener that creates a tab explicitly, such as `tabnew`, still uses that tab.
 
 Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.
 The sidebar polls `omp collab list --json` asynchronously while visible in the current tab and Neovim has focus,

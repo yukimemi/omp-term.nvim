@@ -65,8 +65,9 @@ function M.setup(opts)
 end
 
 function M.open_window()
-  if vim.bo.filetype == "omp-sessions" then
-    require("omp_term.sidebar").open_content(M.config.opener)
+  local sidebar = package.loaded["omp_term.sidebar"]
+  if sidebar then
+    sidebar.open_content(M.config.opener)
   else
     vim.cmd(M.config.opener)
   end

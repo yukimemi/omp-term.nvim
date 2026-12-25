@@ -311,6 +311,11 @@ T["honors tabnew when the sidebar is the only window and cannot split"] = functi
   check_tab_opener("tabnew", true, true)
 end
 
+T["uses a new tab when the default split cannot fit"] = function()
+  check_tab_opener(original.config.opener, true, true)
+  eq(#api.nvim_tabpage_list_wins(0), 1)
+end
+
 T["leaves just the sidebar when a configured opener fails"] = function()
   omp.setup({ deck = true, opener = "throw 'opener failed'" })
   local origin = api.nvim_get_current_win()

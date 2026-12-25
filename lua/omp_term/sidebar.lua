@@ -725,12 +725,8 @@ end
 
 function M.open_content(opener)
   local view = visible()
-  if not view or api.nvim_get_current_win() ~= view.win then
-    vim.cmd(opener)
-    return
-  end
   local win
-  if not from_sidebar(view) then
+  if view and api.nvim_get_current_win() == view.win and not from_sidebar(view) then
     -- A bare split can create the content window itself without needing a third slot.
     if standalone_split(opener) then
       local opened, err = pcall(vim.cmd, opener)
@@ -747,21 +743,26 @@ function M.open_content(opener)
             api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
           end
         end
-        return
-      elseif not no_split_room(err) then
+      elseif no_split_room(err) then
+        -- The fallback is already a content window; retrying the split can fail there too.
+        stage_content(view)
+      else
         error(err, 0)
       end
+      return
     end
     win = stage_content(view)
   end
   local opened, err = pcall(vim.cmd, opener)
-  if opened and api.nvim_get_current_win() == view.win then
-    if win and api.nvim_win_is_valid(win) then
+  local dest = opened and visible()
+  if dest and api.nvim_get_current_win() == dest.win then
+    if dest == view and win and api.nvim_win_is_valid(win) then
       api.nvim_set_current_win(win)
-    elseif not from_sidebar(view) then
-      stage_content(view)
+    elseif not from_sidebar(dest) then
+      stage_content(dest)
     end
-  elseif win and api.nvim_win_is_valid(win) and (not opened or api.nvim_get_current_win() ~= win) then
+  end
+  if win and api.nvim_win_is_valid(win) and (not opened or api.nvim_get_current_win() ~= win) then
     api.nvim_win_hide(win)
   end
   if not opened then
