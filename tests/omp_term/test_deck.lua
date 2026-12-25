@@ -232,18 +232,35 @@ T["opens beside the sidebar with enew after its original window closes"] = funct
   eq(api.nvim_win_get_position(0)[2] > 0, true)
 end
 
-T["honors a tab-opening opener without replacing the sidebar"] = function()
-  omp.setup({ deck = true, opener = "tabnew" })
+local function check_tab_opener(opener, close_origin)
+  omp.setup({ deck = true, opener = opener })
   local tab = api.nvim_get_current_tabpage()
+  local origin = api.nvim_get_current_win()
   local side = sidebar()
   local side_buf = api.nvim_win_get_buf(side)
+  if close_origin then
+    api.nvim_win_close(origin, false)
+  end
 
   key("<CR>")
   wait_for(function()
     return vim.bo.filetype == "omp-deck"
   end)
   eq(api.nvim_get_current_tabpage() ~= tab, true)
+  eq(api.nvim_win_get_tabpage(side), tab)
   eq(api.nvim_win_get_buf(side), side_buf)
+end
+
+T["honors a tab-opening opener without replacing the sidebar"] = function()
+  check_tab_opener("tabnew", false)
+end
+
+T["honors tabnew when the sidebar is the only window"] = function()
+  check_tab_opener("tabnew", true)
+end
+
+T["honors the tab modifier when the sidebar is the only window"] = function()
+  check_tab_opener("tab split", true)
 end
 
 T["reuses the current tab with enew and hides only the draft whose transcript closes"] = function()

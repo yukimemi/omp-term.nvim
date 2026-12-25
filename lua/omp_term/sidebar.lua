@@ -701,6 +701,11 @@ function M.open_content(opener)
     vim.cmd(opener)
     return
   end
+  local cmd = api.nvim_parse_cmd(opener, {})
+  if cmd.mods.tab >= 0 or cmd.cmd == "tabnew" or cmd.cmd == "tabedit" or cmd.cmd == "tabfind" then
+    vim.cmd(opener)
+    return
+  end
   -- The sidebar is the only split. An opener such as `enew` would replace it.
   vim.cmd("rightbelow vnew")
   reset_window_options()
