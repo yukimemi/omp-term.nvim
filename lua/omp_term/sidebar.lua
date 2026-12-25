@@ -564,7 +564,7 @@ end
 
 reconcile = function(draw_view)
   for tab, view in pairs(views) do
-    if not valid(view) then
+    if not view.opening_content and not valid(view) then
       views[tab] = nil
     end
   end
@@ -725,16 +725,17 @@ function M.open_content(opener)
   if api.nvim_get_current_win() == view.win then
     from_sidebar(view)
   end
-  local from_only_sidebar = api.nvim_get_current_win() == view.win
 
-  -- Let openers that create a window do so without a staging split. Keep the
-  -- buffer even if an explicitly forced command bypasses winfixbuf.
+  -- Keep the sidebar buffer alive, but let the entire Ex command run before
+  -- restoring it: an initial :enew may be followed by an explicit :tabnew.
+  local opening = view.opening_content
   local locked, hidden = vim.wo[view.win].winfixbuf, vim.bo[view.buf].bufhidden
-  vim.wo[view.win].winfixbuf, vim.bo[view.buf].bufhidden = true, "hide"
+  view.opening_content = true
+  vim.wo[view.win].winfixbuf, vim.bo[view.buf].bufhidden = false, "hide"
   local opened, err = pcall(vim.cmd, opener)
+  view.opening_content = opening
   if api.nvim_buf_is_valid(view.buf) then
     if api.nvim_win_is_valid(view.win) then
-      vim.wo[view.win].winfixbuf = false
       if api.nvim_win_get_buf(view.win) ~= view.buf then
         api.nvim_win_set_buf(view.win, view.buf)
       end
@@ -744,15 +745,10 @@ function M.open_content(opener)
   end
 
   local dest = visible()
-  local on_sidebar = dest and api.nvim_get_current_win() == dest.win
-  if not opened then
-    local blocked = on_sidebar and dest == view and tostring(err):find("E1513:", 1, true)
-    local too_narrow = on_sidebar and from_only_sidebar and no_split_room(err)
-    if not blocked and not too_narrow then
-      error(err, 0)
-    end
+  if not opened and (dest ~= view or not no_split_room(err)) then
+    error(err, 0)
   end
-  if on_sidebar and not from_sidebar(dest) then
+  if dest and api.nvim_get_current_win() == dest.win and not from_sidebar(dest) then
     open_side_split(dest)
   end
 end

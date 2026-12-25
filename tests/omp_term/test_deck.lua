@@ -255,6 +255,24 @@ T["opens with the default opener when there is room for only two columns"] = fun
   check_same_tab_opener(original.config.opener, true)
 end
 
+T["uses the original editor when the default split would need a third column"] = function()
+  omp.setup({ deck = true, opener = original.config.opener })
+  local tab, origin = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+  vim.o.winwidth = math.floor(vim.o.columns / 2)
+  vim.o.winminwidth = math.floor(vim.o.columns * 7 / 16)
+
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  eq(api.nvim_get_current_tabpage(), tab)
+  eq(api.nvim_get_current_win(), origin)
+  eq(api.nvim_win_get_buf(side), side_buf)
+  eq(#api.nvim_tabpage_list_wins(tab), 2)
+end
+
 T["opens with vnew when there is room for only two columns"] = function()
   check_same_tab_opener("botright vnew", true)
 end
@@ -345,6 +363,15 @@ end
 
 T["honors tabnew after a preceding command when the sidebar is the only window"] = function()
   check_tab_opener("silent echo '' | tabnew", true)
+end
+
+T["honors tabnew after enew when the sidebar is the only window"] = function()
+  check_tab_opener("enew | tabnew", true)
+end
+
+T["honors tabnew after enew even when the sidebar cannot split"] = function()
+  check_tab_opener("enew | tabnew", true, true)
+  eq(#api.nvim_list_tabpages(), 2)
 end
 
 T["reuses the current tab with enew and hides only the draft whose transcript closes"] = function()
