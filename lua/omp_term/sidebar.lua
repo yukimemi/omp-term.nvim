@@ -699,7 +699,7 @@ local function no_split_room(err)
   return tostring(err):find("E36:", 1, true) ~= nil
 end
 
-local function stage_content(view)
+local function open_side_split(view)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   local ok, win = pcall(api.nvim_open_win, buf, true, { split = "right", win = view.win })
@@ -712,61 +712,48 @@ local function stage_content(view)
     end
     -- A narrow editor may still have room for a new tab, even if it cannot split.
     vim.cmd("tabnew")
-    win = api.nvim_get_current_win()
   end
   reset_window_options()
-  return win
-end
-
-local function standalone_split(opener)
-  local ok, cmd = pcall(api.nvim_parse_cmd, opener, {})
-  return ok and (cmd.cmd == "split" or cmd.cmd == "vsplit") and #cmd.args == 0 and cmd.nextcmd == ""
 end
 
 function M.open_content(opener)
   local view = visible()
-  local win
-  if view and api.nvim_get_current_win() == view.win and not from_sidebar(view) then
-    -- A bare split can create the content window itself without needing a third slot.
-    if standalone_split(opener) then
-      local opened, err = pcall(vim.cmd, opener)
-      if opened then
-        local dest = api.nvim_get_current_win()
-        if dest == view.win then
-          stage_content(view)
-        else
-          reset_window_options()
-          if
-            api.nvim_get_current_tabpage() == view.tab
-            and api.nvim_win_get_position(dest)[2] ~= api.nvim_win_get_position(view.win)[2]
-          then
-            api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
-          end
-        end
-      elseif no_split_room(err) then
-        -- The fallback is already a content window; retrying the split can fail there too.
-        stage_content(view)
-      else
-        error(err, 0)
-      end
-      return
-    end
-    win = stage_content(view)
+  if not view then
+    vim.cmd(opener)
+    return
   end
+  if api.nvim_get_current_win() == view.win then
+    from_sidebar(view)
+  end
+  local from_only_sidebar = api.nvim_get_current_win() == view.win
+
+  -- Let openers that create a window do so without a staging split. Keep the
+  -- buffer even if an explicitly forced command bypasses winfixbuf.
+  local locked, hidden = vim.wo[view.win].winfixbuf, vim.bo[view.buf].bufhidden
+  vim.wo[view.win].winfixbuf, vim.bo[view.buf].bufhidden = true, "hide"
   local opened, err = pcall(vim.cmd, opener)
-  local dest = opened and visible()
-  if dest and api.nvim_get_current_win() == dest.win then
-    if dest == view and win and api.nvim_win_is_valid(win) then
-      api.nvim_set_current_win(win)
-    elseif not from_sidebar(dest) then
-      stage_content(dest)
+  if api.nvim_buf_is_valid(view.buf) then
+    if api.nvim_win_is_valid(view.win) then
+      vim.wo[view.win].winfixbuf = false
+      if api.nvim_win_get_buf(view.win) ~= view.buf then
+        api.nvim_win_set_buf(view.win, view.buf)
+      end
+      vim.wo[view.win].winfixbuf = locked
+    end
+    vim.bo[view.buf].bufhidden = hidden
+  end
+
+  local dest = visible()
+  local on_sidebar = dest and api.nvim_get_current_win() == dest.win
+  if not opened then
+    local blocked = on_sidebar and dest == view and tostring(err):find("E1513:", 1, true)
+    local too_narrow = on_sidebar and from_only_sidebar and no_split_room(err)
+    if not blocked and not too_narrow then
+      error(err, 0)
     end
   end
-  if win and api.nvim_win_is_valid(win) and (not opened or api.nvim_get_current_win() ~= win) then
-    api.nvim_win_hide(win)
-  end
-  if not opened then
-    error(err, 0)
+  if on_sidebar and not from_sidebar(dest) then
+    open_side_split(dest)
   end
 end
 

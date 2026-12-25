@@ -255,12 +255,24 @@ T["opens with the default opener when there is room for only two columns"] = fun
   check_same_tab_opener(original.config.opener, true)
 end
 
+T["opens with vnew when there is room for only two columns"] = function()
+  check_same_tab_opener("botright vnew", true)
+end
+
+T["opens with a compound split opener when there is room for only two columns"] = function()
+  check_same_tab_opener("botright vsplit | enew", true)
+end
+
+T["keeps the lone sidebar even with a forced opener"] = function()
+  check_same_tab_opener("enew!")
+end
+
 T["uses the content split when the opener returns to the lone sidebar"] = function()
   check_same_tab_opener("wincmd p")
 end
 
 T["uses the original editor when the opener returns to the sidebar"] = function()
-  omp.setup({ deck = true, opener = "wincmd p" })
+  omp.setup({ deck = true, opener = "wincmd p | enew" })
   local origin = api.nvim_get_current_win()
   local side = sidebar()
   local side_buf = api.nvim_win_get_buf(side)
