@@ -200,8 +200,8 @@ omp with `:Omp` when you want that shell.
 With `curl` on PATH and a deck build that supports local discovery, set `deck = true` to discover the deck on
 the same machine. For a specific or remote deck, set `deck_url` to its trusted dashboard base URL instead.
 Direct chat has the same write access as the browser. Pick its `external` row in `:OmpSessions` and press Enter.
-The browser and Neovim then use the
-same running conversation; neither attaches to the other's terminal or restarts omp. If the exact session
+The chat opens beside the sidebar in the same tab, even if the console's `opener` creates a new tab.
+The browser and Neovim then use the same running conversation; neither attaches to the other's terminal or restarts omp. If the exact session
 ID is not found, or the deck is unreachable, the plugin will not try to resume the transcript.
 
 The Direct chat buffer shows conversation history and live replies. Press Enter to focus the multiline prompt

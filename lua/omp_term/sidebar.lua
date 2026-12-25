@@ -730,7 +730,6 @@ local function open_external(view, entry)
       return
     end
     if show then
-      from_sidebar(view)
       show()
     elseif err then
       vim.notify("omp-deck: " .. err, vim.log.levels.WARN)

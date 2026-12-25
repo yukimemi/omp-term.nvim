@@ -232,6 +232,25 @@ T["opens beside the sidebar with enew after its original window closes"] = funct
   eq(api.nvim_win_get_position(0)[2] > 0, true)
 end
 
+T["opens a Direct chat beside the sidebar and editor with a tab-opening console opener"] = function()
+  omp.setup({ deck = true, opener = "tabnew" })
+  local tab = api.nvim_get_current_tabpage()
+  local tabs = api.nvim_list_tabpages()
+  local origin = api.nvim_get_current_win()
+  local origin_buf = api.nvim_get_current_buf()
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck"
+  end)
+  eq(api.nvim_get_current_tabpage(), tab)
+  eq(api.nvim_list_tabpages(), tabs)
+  eq(api.nvim_win_get_buf(side), side_buf)
+  eq(api.nvim_win_get_buf(origin), origin_buf)
+end
+
 T["opens a chat in the sidebar's tab even when the same chat is visible in another tab"] = function()
   omp.setup({ deck = true })
   sidebar()

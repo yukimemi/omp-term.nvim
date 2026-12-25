@@ -405,7 +405,7 @@ local function open(url, id, session)
   if win then
     api.nvim_set_current_win(win)
   else
-    require("omp_term").open_window()
+    require("omp_term.sidebar").open_content("botright vsplit")
     api.nvim_win_set_buf(0, c.buf)
     api.nvim_win_set_cursor(0, { api.nvim_buf_line_count(c.buf), 0 })
   end
