@@ -7,6 +7,7 @@ local chats, transcripts = {}, {}
 local ns = api.nvim_create_namespace("omp_term_deck_chat")
 local prefix = ("nvim-%d-%s-"):format(vim.fn.getpid(), vim.uv.hrtime())
 local serial = 0
+local dialog_methods = { select = true, confirm = true, input = true, editor = true, ask = true, form = true }
 
 local function notify(text)
   vim.notify("omp-deck: " .. text, vim.log.levels.WARN)
@@ -35,7 +36,7 @@ local function progress(c)
       or c.phase
       or c.busy and "Working…"
       or c.background and "Waiting for background work…"
-      or c.awaiting and "Waiting for the agent…"
+      or next(c.prompts) and "Waiting for the agent…"
   end
   if text then
     if c.progress_text ~= text then
@@ -58,15 +59,8 @@ local function render(c, lines, first)
 end
 
 local function settle(c)
-  c.busy, c.background, c.dialog, c.phase, c.awaiting = false, false, false, nil, nil
+  c.busy, c.background, c.dialog, c.phase = false, false, false, nil
   c.tools = {}
-end
-
-local function forget_prompt(c, id)
-  c.prompts[id] = nil
-  if c.awaiting == id then
-    c.awaiting = nil
-  end
 end
 
 local function message_text(message)
@@ -137,12 +131,10 @@ local function send(c, command, done, timeout)
   c.pending[id] = pending
   if command.type == "prompt" then
     c.prompts[id] = true
-    c.awaiting = id
   end
   request(c.url .. "/command?" .. c.query, command, function(code, body)
     if not c.closed and c.pending[id] == pending and code ~= 202 then
-      c.pending[id] = nil
-      forget_prompt(c, id)
+      c.pending[id], c.prompts[id] = nil, nil
       done(nil, code and ("HTTP " .. code .. ": " .. body) or (body .. "; delivery not confirmed"))
       progress(c)
     end
@@ -197,11 +189,11 @@ local function event(c, frame)
     if frame.success then
       local data = type(frame.data) == "table" and frame.data or {}
       if data.agentInvoked == false or data.cancelled then
-        forget_prompt(c, id)
+        c.prompts[id] = nil
       end
       pending.done(data)
     else
-      forget_prompt(c, id)
+      c.prompts[id] = nil
       pending.done(nil, type(frame.error) == "string" and frame.error or "omp rejected the command")
     end
   elseif kind == "prompt_result" then
@@ -210,17 +202,17 @@ local function event(c, frame)
         local err = type(frame.error) == "table" and frame.error.message or frame.error
         notify(type(err) == "string" and err or "prompt " .. frame.status)
       end
-      forget_prompt(c, id)
+      c.prompts[id] = nil
     end
     if frame.sessionSettled then
       settle(c)
     end
   elseif kind == "extension_ui_request" and frame.method == "cancel" then
     c.dialog = false
-  elseif kind == "extension_ui_request" and frame.method ~= "notify" then
+  elseif kind == "extension_ui_request" and dialog_methods[frame.method] then
     c.dialog = true
   elseif kind == "agent_start" then
-    c.busy, c.background, c.phase, c.awaiting = true, false, nil, nil
+    c.busy, c.background, c.phase = true, false, nil
   elseif kind == "agent_end" or kind == "session_settled" then
     local background = kind == "agent_end" and (frame.isTerminal == false or frame.awaitingAsyncWork)
     if not background then
@@ -252,7 +244,6 @@ local function event(c, frame)
         c.partial = nil
       end
     elseif message.role == "assistant" and (kind == "message_start" or kind == "message_update") then
-      c.awaiting = nil
       local delta = frame.assistantMessageEvent
       local delta_kind = delta and delta.type
       if delta_kind == "thinking_start" or delta_kind == "thinking_delta" then
@@ -342,8 +333,7 @@ local function poll(c)
     for _, id in ipairs(expired) do
       local pending = c.pending[id]
       if pending then
-        c.pending[id] = nil
-        forget_prompt(c, id)
+        c.pending[id], c.prompts[id] = nil, nil
         pending.done(nil, "delivery not confirmed; check the conversation before retrying")
       end
     end
@@ -352,7 +342,7 @@ local function poll(c)
     end
     progress(c)
     if not c.ended and not c.polling then
-      local active = c.busy or c.background or c.awaiting or next(c.pending)
+      local active = c.busy or c.background or next(c.prompts) or next(c.pending)
       c.timer = vim.defer_fn(function()
         c.timer = nil
         poll(c)

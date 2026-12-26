@@ -294,7 +294,9 @@ T["shows send and agent progress at the bottom and wraps long replies"] = functi
   wait_for(function()
     return commands[#commands].type == "prompt"
   end)
-  add({ type = "response", id = commands[#commands].id, success = true })
+  local first_prompt = commands[#commands].id
+  add({ type = "session_settled" })
+  add({ type = "response", id = first_prompt, success = true })
   local function expect_activity(expected)
     wait_for(function()
       return activity(chat) == expected
@@ -311,6 +313,7 @@ T["shows send and agent progress at the bottom and wraps long replies"] = functi
   })
   expect_activity("Thinking…")
   eq(text(chat):find("not part of the transcript", 1, true), nil)
+  add({ type = "extension_ui_request", method = "setStatus", statusText = "FYI" })
   add({ type = "tool_execution_start", toolCallId = "one", toolName = "read" })
   expect_activity("Running read…")
   add({ type = "tool_execution_end", toolCallId = "one" })
@@ -323,10 +326,21 @@ T["shows send and agent progress at the bottom and wraps long replies"] = functi
   expect_activity("Replying…")
   local row = api.nvim_buf_line_count(chat) - 2
   eq(api.nvim_win_text_height(chat_win, { start_row = row, end_row = row }).all > 1, true)
+  api.nvim_buf_set_lines(draft, 0, -1, false, { "Follow-up" })
+  key("<C-s>")
+  wait_for(function()
+    return commands[#commands].id ~= first_prompt
+  end)
+  local follow_up = commands[#commands].id
+  add({ type = "response", id = follow_up, success = true })
   add({ type = "message_end", message = { role = "assistant", content = reply, timestamp = 3 } })
+  add({ type = "agent_end" })
+  add({ type = "prompt_result", id = first_prompt, status = "success", sessionSettled = true })
+  expect_activity("Waiting for the agent…")
+  add({ type = "agent_start" })
   add({ type = "agent_end", isTerminal = false, yielded = true, awaitingAsyncWork = true })
   expect_activity("Waiting for background work…")
-  add({ type = "session_settled" })
+  add({ type = "prompt_result", id = follow_up, status = "success", sessionSettled = true })
   expect_activity(nil)
   eq(api.nvim_buf_get_lines(chat, row, row + 1, false), { reply })
 end
