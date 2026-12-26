@@ -724,11 +724,11 @@ local function open_side_split(view)
   reset_window_options()
 end
 
-local function restore_sidebar(side, hidden)
+local function restore_sidebar(side, saved)
   if not api.nvim_buf_is_valid(side.buf) then
     return
   end
-  vim.bo[side.buf].bufhidden = hidden
+  vim.bo[side.buf].bufhidden = saved.hidden
   if api.nvim_win_is_valid(side.win) then
     if api.nvim_win_get_buf(side.win) ~= side.buf then
       -- Bypass winfixbuf without abandoning edits made by the opener.
@@ -736,8 +736,9 @@ local function restore_sidebar(side, hidden)
         vim.cmd("hide buffer! " .. side.buf)
       end)
       set_sidebar_window_options(side.win)
+      api.nvim_win_set_cursor(side.win, saved.cursor)
     end
-  elseif hidden == "wipe" and #vim.fn.win_findbuf(side.buf) == 0 then
+  elseif saved.hidden == "wipe" and #vim.fn.win_findbuf(side.buf) == 0 then
     api.nvim_buf_delete(side.buf, { force = true })
   end
 end
@@ -752,14 +753,14 @@ function M.open_content(opener)
   local guarded = {}
   for _, side in pairs(views) do
     if valid(side) and not side.opening_content then
-      guarded[side] = vim.bo[side.buf].bufhidden
+      guarded[side] = { hidden = vim.bo[side.buf].bufhidden, cursor = api.nvim_win_get_cursor(side.win) }
       side.opening_content = true
       vim.bo[side.buf].bufhidden = "hide"
     end
   end
   local opened, err = pcall(vim.cmd, opener)
-  for side, hidden in pairs(guarded) do
-    local restored, restore_err = pcall(restore_sidebar, side, hidden)
+  for side, saved in pairs(guarded) do
+    local restored, restore_err = pcall(restore_sidebar, side, saved)
     side.opening_content = nil
     if opened and not restored then
       opened, err = false, restore_err

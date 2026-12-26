@@ -4,7 +4,7 @@ local test = require("mini.test")
 local eq = test.expect.equality
 local original = { config = omp.config, system = vim.system, notify = vim.notify, home = uv.os_homedir }
 local winminwidth, winwidth = vim.o.winminwidth, vim.o.winwidth
-local hidden = vim.o.hidden
+local hidden, state_home = vim.o.hidden, vim.env.XDG_STATE_HOME
 local session = { id = "omp-session", name = "Direct conversation" }
 local selections =
   { { id = "direct-other", sessionId = "omp-session-other" }, { id = "direct-target", sessionId = session.id } }
@@ -83,7 +83,14 @@ local function listen(handler)
 end
 
 local function wait_for(predicate)
-  assert(vim.wait(4000, predicate, 10), "timed out; last notice: " .. tostring(notices[#notices]))
+  if not vim.wait(4000, predicate, 10) then
+    error("timed out; " .. vim.inspect({
+      notice = notices[#notices],
+      requests = requests,
+      cursor = api.nvim_win_get_cursor(0),
+      visible = api.nvim_buf_get_lines(0, 0, -1, false),
+    }), 2)
+  end
 end
 
 local function text(buf)
@@ -94,8 +101,7 @@ local function key(keys)
   api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
 end
 
-local function sidebar()
-  vim.cmd.OmpSessions()
+local function select_direct_row()
   wait_for(function()
     return text(0):find("● " .. session.name, 1, true)
   end)
@@ -105,6 +111,11 @@ local function sidebar()
       return api.nvim_get_current_win()
     end
   end
+end
+
+local function sidebar()
+  vim.cmd.OmpSessions()
+  return select_direct_row()
 end
 
 local T = test.new_set({
@@ -118,6 +129,7 @@ local T = test.new_set({
       url, server = listen(http)
       root = vim.fn.tempname()
       vim.fn.mkdir(root, "p")
+      vim.env.XDG_STATE_HOME = root
       local listeners = vim.fs.joinpath(root, ".omp-deck", "listeners")
       vim.fn.mkdir(listeners, "p")
       vim.fn.writefile({ url }, vim.fs.joinpath(listeners, vim.fn.getpid() .. "-test.url"))
@@ -150,6 +162,7 @@ local T = test.new_set({
       vim.o.winminwidth = winminwidth
       vim.o.winwidth = winwidth
       vim.o.hidden = hidden
+      vim.env.XDG_STATE_HOME = state_home
       vim.cmd("silent! tabonly! | silent! only! | enew!")
       for _, buf in ipairs(api.nvim_list_bufs()) do
         if api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype:match("^omp%-deck") then
@@ -222,11 +235,11 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
 end
 
 local function check_same_tab_opener(opener, two_columns_only)
-  omp.setup({ deck = true, opener = opener })
+  omp.setup({ opener = opener })
   local tab = api.nvim_get_current_tabpage()
   local origin = api.nvim_get_current_win()
-  local side = sidebar()
-  local side_buf = api.nvim_win_get_buf(side)
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   api.nvim_win_close(origin, false)
 
   if two_columns_only then
@@ -234,12 +247,12 @@ local function check_same_tab_opener(opener, two_columns_only)
     vim.o.winminwidth = vim.o.winwidth
   end
 
-  key("<CR>")
-  wait_for(function()
-    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
-  end)
+  api.nvim_win_set_cursor(side, { 2, 0 })
+  omp.open_window()
+
   eq(api.nvim_get_current_tabpage(), tab)
   eq(api.nvim_win_get_buf(side), side_buf)
+  eq(api.nvim_win_get_cursor(side), { 2, 0 })
   eq(#api.nvim_tabpage_list_wins(tab), 2)
   eq(api.nvim_win_get_position(side)[2], 0)
   eq(api.nvim_win_get_position(0)[2] > 0, true)
@@ -363,11 +376,11 @@ T["protects a destination sidebar when the source has none"] = function()
 end
 
 local function check_tab_opener(opener, close_origin, narrow)
-  omp.setup({ deck = true, opener = opener })
+  omp.setup({ opener = opener })
   local tab = api.nvim_get_current_tabpage()
   local origin = api.nvim_get_current_win()
-  local side = sidebar()
-  local side_buf = api.nvim_win_get_buf(side)
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   if close_origin then
     api.nvim_win_close(origin, false)
   end
@@ -376,10 +389,8 @@ local function check_tab_opener(opener, close_origin, narrow)
     vim.o.winminwidth = math.floor(vim.o.columns / 2) + 1
   end
 
-  key("<CR>")
-  wait_for(function()
-    return vim.bo.filetype == "omp-deck"
-  end)
+  omp.open_window()
+
   eq(api.nvim_get_current_tabpage() ~= tab, true)
   eq(api.nvim_win_get_tabpage(side), tab)
   eq(api.nvim_win_get_buf(side), side_buf)
@@ -564,6 +575,7 @@ T["rebuilds state from replay and survives deleting the chat or draft buffer"] =
   local chat = api.nvim_get_current_buf()
   vim.cmd("bdelete")
   api.nvim_set_current_win(side)
+  select_direct_row()
   key("<CR>")
   wait_for(function()
     return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
