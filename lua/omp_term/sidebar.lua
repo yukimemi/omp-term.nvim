@@ -709,6 +709,18 @@ local function no_split_room(err)
   return tostring(err):find("E36:", 1, true) ~= nil
 end
 
+local function standalone_split(opener)
+  if opener:find("\n", 1, true) then
+    return false
+  end
+  local ok, parsed = pcall(api.nvim_parse_cmd, opener, {})
+  return ok
+    and parsed.nextcmd == ""
+    and #parsed.args == 0
+    and parsed.mods.tab == -1
+    and (parsed.cmd == "split" or parsed.cmd == "vsplit" or parsed.cmd == "new" or parsed.cmd == "vnew")
+end
+
 local function open_side_split(view)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
@@ -764,7 +776,8 @@ function M.open_content(opener)
   end
 
   local dest = visible()
-  if not opened and (not (view or dest) or not no_split_room(err)) then
+  -- Ex stops at the first error. For a compound opener we cannot tell what ran.
+  if not opened and (not (view or dest) or not no_split_room(err) or not standalone_split(opener)) then
     error(err, 0)
   end
   if dest and api.nvim_get_current_win() == dest.win and not from_sidebar(dest) then

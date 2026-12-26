@@ -277,8 +277,29 @@ T["opens with vnew when there is room for only two columns"] = function()
   check_same_tab_opener("botright vnew", true)
 end
 
-T["opens with a compound split opener when there is room for only two columns"] = function()
-  check_same_tab_opener("botright vsplit | enew", true)
+for _, tail in ipairs({ "tabnew", "tabnext" }) do
+  T["reports a split failure before " .. tail .. " without replacing the editor"] = function()
+    local target = api.nvim_get_current_tabpage()
+    local target_win, target_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+    vim.cmd.tabnew()
+    local editor, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+    local side = sidebar()
+    local side_buf = api.nvim_win_get_buf(side)
+    vim.o.winwidth = math.floor(vim.o.columns / 2)
+    vim.o.winminwidth = math.floor(vim.o.columns * 7 / 16)
+    omp.setup({ opener = "botright vsplit | " .. tail })
+
+    local ok, err = pcall(omp.open_window)
+
+    eq(ok, false)
+    eq(tostring(err):find("E36:", 1, true) ~= nil, true)
+    eq(api.nvim_get_current_win(), editor)
+    eq(api.nvim_win_get_buf(editor), editor_buf)
+    eq(api.nvim_win_get_buf(side), side_buf)
+    eq(api.nvim_tabpage_list_wins(target), { target_win })
+    eq(api.nvim_win_get_buf(target_win), target_buf)
+    eq(#api.nvim_list_tabpages(), 2)
+  end
 end
 
 T["keeps the lone sidebar even with a forced opener"] = function()
@@ -373,7 +394,7 @@ T["honors tabnew when the sidebar is the only window and cannot split"] = functi
   check_tab_opener("tabnew", true, true)
 end
 
-T["uses the opener's new tab when a subsequent split cannot fit"] = function()
+T["reports a split failure after switching tabs without reopening the sidebar"] = function()
   omp.setup({ opener = "tabnew | botright vsplit" })
   local tab, origin = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
   vim.cmd.OmpSessions()
@@ -382,8 +403,10 @@ T["uses the opener's new tab when a subsequent split cannot fit"] = function()
   vim.o.winwidth = vim.o.columns
   vim.o.winminwidth = math.floor(vim.o.columns / 2) + 1
 
-  omp.open_window()
+  local ok, err = pcall(omp.open_window)
 
+  eq(ok, false)
+  eq(tostring(err):find("E36:", 1, true) ~= nil, true)
   eq(api.nvim_get_current_tabpage() ~= tab, true)
   eq(#api.nvim_list_tabpages(), 2)
   eq(api.nvim_tabpage_list_wins(tab), { side })
