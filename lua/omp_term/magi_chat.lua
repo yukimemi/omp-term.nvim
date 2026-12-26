@@ -64,14 +64,6 @@ local function provenance(talk, turn, message)
   return label(talk.persona_name, "Assistant"), "DiagnosticInfo"
 end
 
-local function message_lines(title, text, group)
-  local lines = chat.lines_for(title, text)
-  if lines[1] then
-    lines[1] = { text = lines[1], group = group }
-  end
-  return lines
-end
-
 local function append_message(lines, talk, message, title, group)
   local display = message.display
   local facts = type(display) == "table" and type(display.facts) == "string" and display.facts
@@ -98,7 +90,7 @@ local function append_message(lines, talk, message, title, group)
     end
     text = table.concat(parts, "\n")
   end
-  vim.list_extend(lines, message_lines(title, text, group))
+  vim.list_extend(lines, chat.lines_for(title, text, group))
 end
 
 local function history_lines(talk)
@@ -156,21 +148,6 @@ local function common_prefix(a, b)
   return limit
 end
 
-local function render_from(c, lines, first)
-  api.nvim_buf_clear_namespace(c.buf, ns, first, -1)
-  local headings = {}
-  for i, line in ipairs(lines) do
-    if type(line) == "table" then
-      headings[i] = line.group
-      lines[i] = line.text
-    end
-  end
-  chat.render(c, lines, first)
-  for i, group in pairs(headings) do
-    api.nvim_buf_set_extmark(c.buf, ns, first + i - 1, 0, { end_col = #lines[i], hl_group = group })
-  end
-end
-
 local function render(c, history)
   local tail = c.queue
   if c.live then
@@ -179,12 +156,12 @@ local function render(c, history)
   if history and history ~= c.history then
     local first = common_prefix(c.history, history)
     local lines = vim.list_slice(history, first + 1)
-    render_from(c, vim.list_extend(lines, tail), 2 + first)
+    chat.render(c, vim.list_extend(lines, tail), 2 + first)
     c.history = history
   elseif c.tail ~= tail then
     local first = common_prefix(c.tail, tail)
     if first ~= #c.tail or first ~= #tail then
-      render_from(c, vim.list_slice(tail, first + 1), 2 + #c.history + first)
+      chat.render(c, vim.list_slice(tail, first + 1), 2 + #c.history + first)
     end
   end
   c.tail = tail
@@ -260,7 +237,7 @@ local function apply_live(c, live)
     elseif text == "" and live.busy then
       text = "Working…"
     end
-    lines = message_lines(label(c.persona_name, "Assistant") .. " · live", text, "DiagnosticInfo")
+    lines = chat.lines_for(label(c.persona_name, "Assistant") .. " · live", text, "DiagnosticInfo")
   end
   c.live = lines
   render(c)

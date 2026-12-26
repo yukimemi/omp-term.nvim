@@ -4,8 +4,10 @@ local http = require("omp_term.http")
 local chat_buffer = require("omp_term.chat_buffer")
 local request, decode = http.request, http.decode
 local chats, transcripts = {}, {}
+local ns = api.nvim_create_namespace("omp_term_deck_chat")
 local prefix = ("nvim-%d-%s-"):format(vim.fn.getpid(), vim.uv.hrtime())
 local serial = 0
+local dialog_methods = { select = true, confirm = true, input = true, editor = true, ask = true, form = true }
 
 local function notify(text)
   vim.notify("omp-deck: " .. text, vim.log.levels.WARN)
@@ -17,7 +19,48 @@ local function status(c, text)
     vim.bo[c.buf].modifiable = true
     api.nvim_buf_set_lines(c.buf, 0, 1, false, { "Direct · " .. c.title .. " · " .. text:gsub("[\r\n]+", " ") })
     vim.bo[c.buf].modifiable = false
+    c.header_mark = api.nvim_buf_set_extmark(c.buf, ns, 0, 0, {
+      id = c.header_mark,
+      line_hl_group = "Title",
+    })
   end
+end
+
+local function progress(c)
+  local text
+  if c.ready and not c.ended then
+    local tool_id, name = next(c.tools)
+    text = c.dialog and "Answer the pending dialog in the deck Web Chat"
+      or c.submitting and "Sending…"
+      or tool_id and (next(c.tools, tool_id) and "Running tools…" or "Running " .. name .. "…")
+      or c.phase
+      or c.busy and "Working…"
+      or c.background and "Waiting for background work…"
+      or next(c.prompts) and "Waiting for the agent…"
+  end
+  if text then
+    if c.progress_text ~= text then
+      c.progress_mark = api.nvim_buf_set_extmark(c.buf, ns, api.nvim_buf_line_count(c.buf) - 1, 0, {
+        id = c.progress_mark,
+        virt_text = { { "  " .. text, "DiagnosticInfo" } },
+      })
+      c.progress_text = text
+    end
+  elseif c.progress_mark then
+    api.nvim_buf_del_extmark(c.buf, ns, c.progress_mark)
+    c.progress_mark, c.progress_text = nil, nil
+  end
+end
+
+local function render(c, lines, first)
+  chat_buffer.render(c, lines, first)
+  -- Every render replaces the last line that anchors the progress text.
+  c.progress_text = nil
+end
+
+local function settle(c)
+  c.busy, c.background, c.dialog, c.phase = false, false, false, nil
+  c.tools = {}
 end
 
 local function message_text(message)
@@ -40,7 +83,10 @@ local function message_text(message)
 end
 
 local function lines_for(role, text)
-  return chat_buffer.lines_for(role == "user" and "You" or "Assistant", text)
+  if role == "user" then
+    return chat_buffer.lines_for("You", text, "DiagnosticOk")
+  end
+  return chat_buffer.lines_for("Assistant", text, "DiagnosticInfo")
 end
 
 local function conversation_message(m)
@@ -72,7 +118,7 @@ local function replace_history(c, messages)
       seen(c, message, text)
     end
   end
-  chat_buffer.render(c, lines, 2)
+  render(c, lines, 2)
   c.tail, c.partial = 2 + #lines, nil
   c.loaded = true
 end
@@ -90,6 +136,7 @@ local function send(c, command, done, timeout)
     if not c.closed and c.pending[id] == pending and code ~= 202 then
       c.pending[id], c.prompts[id] = nil, nil
       done(nil, code and ("HTTP " .. code .. ": " .. body) or (body .. "; delivery not confirmed"))
+      progress(c)
     end
   end)
 end
@@ -140,38 +187,75 @@ local function event(c, frame)
     local pending = c.pending[id]
     c.pending[id] = nil
     if frame.success then
-      pending.done(type(frame.data) == "table" and frame.data or {})
+      local data = type(frame.data) == "table" and frame.data or {}
+      if data.agentInvoked == false or data.cancelled then
+        c.prompts[id] = nil
+      end
+      pending.done(data)
     else
       c.prompts[id] = nil
       pending.done(nil, type(frame.error) == "string" and frame.error or "omp rejected the command")
     end
-  elseif kind == "prompt_result" and type(id) == "string" and c.prompts[id] then
-    if frame.status == "aborted" or frame.status == "error" then
-      local err = type(frame.error) == "table" and frame.error.message or frame.error
-      notify(type(err) == "string" and err or "prompt " .. frame.status)
+  elseif kind == "prompt_result" then
+    if type(id) == "string" and (c.prompts[id] or c.replay_gap_prompts[id]) then
+      if frame.status == "aborted" or frame.status == "error" then
+        local err = type(frame.error) == "table" and frame.error.message or frame.error
+        notify(type(err) == "string" and err or "prompt " .. frame.status)
+      end
+      c.prompts[id], c.replay_gap_prompts[id] = nil, nil
     end
-    c.prompts[id] = nil
+    if frame.sessionSettled then
+      settle(c)
+    end
   elseif kind == "extension_ui_request" and frame.method == "cancel" then
     c.dialog = false
-  elseif kind == "extension_ui_request" and frame.method ~= "notify" then
+  elseif kind == "extension_ui_request" and dialog_methods[frame.method] then
     c.dialog = true
   elseif kind == "agent_start" then
-    c.busy = true
+    c.busy, c.background, c.phase = true, false, nil
   elseif kind == "agent_end" or kind == "session_settled" then
-    c.busy, c.dialog = false, false
+    local background = kind == "agent_end" and (frame.isTerminal == false or frame.awaitingAsyncWork)
+    if not background then
+      settle(c)
+    else
+      c.background = true
+      if frame.isTerminal ~= false or frame.yielded then
+        c.busy, c.phase = false, nil
+      end
+    end
     if c.reload_at then
       c.reload_at = 0
     end
-  elseif c.loaded and conversation_message(frame.message) then
+  elseif kind == "tool_execution_start" and type(frame.toolCallId) == "string" then
+    c.tools[frame.toolCallId] = type(frame.toolName) == "string" and frame.toolName:gsub("%c", " ") or "tool"
+  elseif kind == "tool_execution_end" and type(frame.toolCallId) == "string" then
+    c.tools[frame.toolCallId] = nil
+  elseif conversation_message(frame.message) then
     local message = frame.message
     if kind == "message_end" then
-      local text = message_text(message)
-      local lines = seen(c, message, text) and {} or lines_for(message.role, text)
-      chat_buffer.render(c, lines, c.tail)
-      c.tail = c.tail + #lines
-      c.partial = nil
+      if message.role == "assistant" then
+        c.phase = nil
+      end
+      if c.loaded then
+        local text = message_text(message)
+        local lines = seen(c, message, text) and {} or lines_for(message.role, text)
+        render(c, lines, c.tail)
+        c.tail = c.tail + #lines
+        c.partial = nil
+      end
     elseif message.role == "assistant" and (kind == "message_start" or kind == "message_update") then
       local delta = frame.assistantMessageEvent
+      local delta_kind = delta and delta.type
+      if delta_kind == "thinking_start" or delta_kind == "thinking_delta" then
+        c.phase = "Thinking…"
+      elseif delta_kind == "text_start" or delta_kind == "text_delta" then
+        c.phase = "Replying…"
+      elseif kind == "message_start" or delta_kind == "thinking_end" then
+        c.phase = nil
+      end
+      if not c.loaded then
+        return
+      end
       local snapshot = message.content and message or (delta and delta.partial)
       if kind == "message_start" then
         c.partial = {}
@@ -179,11 +263,11 @@ local function event(c, frame)
       if snapshot and snapshot.content then
         local text = message_text(snapshot)
         c.partial = { text }
-        chat_buffer.render(c, lines_for("assistant", text), c.tail)
-      elseif delta and delta.type == "text_delta" and type(delta.delta) == "string" then
+        render(c, lines_for("assistant", text), c.tail)
+      elseif delta_kind == "text_delta" and type(delta.delta) == "string" then
         c.partial = c.partial or {}
         c.partial[#c.partial + 1] = delta.delta
-        chat_buffer.render(c, lines_for("assistant", table.concat(c.partial)), c.tail)
+        render(c, lines_for("assistant", table.concat(c.partial)), c.tail)
       end
     end
   end
@@ -208,12 +292,21 @@ local function poll(c)
     end
     if data and type(data.cursor) == "number" and vim.islist(data.frames) then
       c.ready = data.ready == true and data.alive == true
+      if data.reset then
+        -- A missing result may be lost or still on its way. Keep the ID for
+        -- error reporting without using it as a sign of activity.
+        for id in pairs(c.prompts) do
+          if not c.pending[id] then
+            c.prompts[id], c.replay_gap_prompts[id] = nil, true
+          end
+        end
+      end
       local replay = c.cursor == nil or data.reset
       c.cursor = data.cursor
       if replay then
-        -- Rebuild busy / dialog state from the replayed frames; message frames are
-        -- skipped while not loaded, and the history reload renders the transcript.
-        c.loaded, c.busy, c.dialog, c.partial, c.reload_at = false, false, false, nil, 0
+        -- Rebuild activity from the replayed frames and reload the transcript.
+        settle(c)
+        c.loaded, c.partial, c.reload_at = false, nil, 0
       end
       for _, frame in ipairs(data.frames) do
         event(c, frame)
@@ -256,11 +349,13 @@ local function poll(c)
     if c.ready and not c.loading and c.reload_at and vim.uv.now() >= c.reload_at then
       load_history(c)
     end
+    progress(c)
     if not c.ended and not c.polling then
+      local active = c.busy or c.background or next(c.prompts) or next(c.pending)
       c.timer = vim.defer_fn(function()
         c.timer = nil
         poll(c)
-      end, c.ready and (c.busy or next(c.pending) ~= nil) and 350 or 1000)
+      end, c.ready and active and 350 or 1000)
     end
   end)
 end
@@ -290,6 +385,7 @@ local function submit(c)
       api.nvim_buf_set_lines(c.draft, 0, -1, false, {})
     end
   end, 30000)
+  progress(c)
 end
 
 local draft_cleanup_queued = false
@@ -333,6 +429,8 @@ local function open(url, id, session)
       buf = chat_buffer.scratch("omp-deck"),
       pending = {},
       prompts = {},
+      replay_gap_prompts = {},
+      tools = {},
       tail = 2,
       reload_at = 0,
     }
@@ -389,6 +487,8 @@ local function open(url, id, session)
     api.nvim_create_autocmd("BufWinEnter", {
       buffer = c.buf,
       callback = function()
+        vim.wo[0][0].wrap = true
+        vim.wo[0][0].linebreak = true
         if not c.timer then
           poll(c)
         end

@@ -207,8 +207,10 @@ An open chat in the current tab is focused; otherwise `opener` controls where it
 use the same running conversation; neither attaches to the other's terminal or restarts omp. If the exact session
 ID is not found, or the deck is unreachable, the plugin will not try to resume the transcript.
 
-The Direct chat buffer shows conversation history and live replies. Press Enter to focus the multiline prompt
-in Insert mode, then press `<C-s>` to send, or Esc then Enter. While omp is busy, text is queued as a follow-up.
+The Direct chat buffer wraps long lines and shows history and live replies with distinct colors for you and the
+assistant. With Neovim syntax highlighting enabled, it also highlights inline Markdown. The bottom of the chat shows
+live activity, such as sending, thinking, running tools, and replying. Press Enter to focus the multiline prompt in
+Insert mode, then press `<C-s>` to send, or Esc then Enter. While omp is busy, text is queued as a follow-up.
 Use `<C-c>` in the chat to interrupt, or `q` to close a view without stopping omp. Without keymaps, use
 `:OmpDeckPrompt`, `:OmpDeckSend`, or `:OmpDeckAbort` in the corresponding buffer. Use the deck's browser chat
 for images, model picking and interactive dialogs.

@@ -8,7 +8,8 @@ local hidden, state_home = vim.o.hidden, vim.env.XDG_STATE_HOME
 local session = { id = "omp-session", name = "Direct conversation" }
 local selections =
   { { id = "direct-other", sessionId = "omp-session-other" }, { id = "direct-target", sessionId = session.id } }
-local server, clients, frames, commands, notices, root, url, requests, switched, reject_prompt
+local server, clients, frames, commands, notices, root, url, requests, switched, reject_prompt, hold_prompt
+local replay_from, messages
 
 local function add(frame)
   frames[#frames + 1] = frame
@@ -24,20 +25,25 @@ local function http(method, path, body)
   end
   if method == "GET" and path:find("/api/direct/direct-target/events?", 1, true) == 1 then
     local after = tonumber(path:match("after=(%d+)"))
+    local reset = after < replay_from - 1
     local next_frames = {}
-    for i = after + 1, #frames do
+    for i = math.max(after + 1, replay_from), #frames do
       next_frames[#next_frames + 1] = frames[i]
     end
-    return 200, vim.json.encode({ cursor = #frames, frames = next_frames, alive = true, ready = true })
+    return 200, vim.json.encode({ cursor = #frames, frames = next_frames, reset = reset, alive = true, ready = true })
   end
   if method == "POST" and path:find("/api/direct/direct-target/command?", 1, true) == 1 then
     local command = vim.json.decode(body)
     commands[#commands + 1] = command
     local response = { type = "response", id = command.id, success = true }
     if command.type == "get_messages" then
-      response.data = { messages = { { role = "assistant", content = "Earlier answer", timestamp = 1 } } }
-    elseif command.type == "prompt" and reject_prompt then
-      response.success, response.error = false, "Prompt rejected"
+      response.data = { messages = messages }
+    elseif command.type == "prompt" then
+      if hold_prompt then
+        return 202, ""
+      elseif reject_prompt then
+        response.success, response.error = false, "Prompt rejected"
+      end
     end
     add(response)
     return 202, ""
@@ -97,6 +103,16 @@ local function text(buf)
   return table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
 end
 
+local function activity(buf)
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })) do
+    local virtual = mark[4].virt_text
+    if virtual then
+      eq(mark[2] + 1, api.nvim_buf_line_count(buf))
+      return vim.trim(virtual[1][1])
+    end
+  end
+end
+
 local function key(keys)
   api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
 end
@@ -122,7 +138,12 @@ local T = test.new_set({
   hooks = {
     pre_case = function()
       clients, frames, commands, notices, requests = {}, {}, {}, {}, {}
-      switched, reject_prompt = false, false
+      switched, reject_prompt, hold_prompt = false, false, false
+      replay_from = 1
+      messages = {
+        { role = "user", content = "Earlier question", timestamp = 0 },
+        { role = "assistant", content = "Earlier answer: `code`\n## You", timestamp = 1 },
+      }
       while #selections > 2 do
         table.remove(selections)
       end
@@ -185,6 +206,7 @@ local T = test.new_set({
 })
 
 T["opens the exact live Direct conversation, keeps a rejected draft, and displays live replies"] = function()
+  vim.cmd("syntax enable")
   omp.setup({ deck = true })
   local side = sidebar()
   key("<CR>")
@@ -192,6 +214,21 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
     return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
   end)
   local chat = api.nvim_get_current_buf()
+  local function headings()
+    local result = {}
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(chat, -1, 0, -1, { details = true })) do
+      local group = mark[4].hl_group
+      if group == "DiagnosticOk" or group == "DiagnosticInfo" then
+        local line = api.nvim_buf_get_lines(chat, mark[2], mark[2] + 1, false)[1]
+        result[#result + 1] = { line, group }
+      end
+    end
+    return result
+  end
+  local expected = { { "## You", "DiagnosticOk" }, { "## Assistant", "DiagnosticInfo" } }
+  eq(headings(), expected)
+  local code = vim.fn.synID(9, #"Earlier answer: " + 2, 1)
+  eq(vim.fn.synIDattr(vim.fn.synIDtrans(code), "name"), "String")
   key("<CR>")
   eq(vim.bo.filetype, "omp-deck-prompt")
   local draft = api.nvim_get_current_buf()
@@ -202,6 +239,7 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
     return (notices[#notices] or ""):find("Prompt rejected", 1, true)
   end)
   eq(text(draft), "日本語\nSecond line")
+  eq(activity(chat), nil)
   reject_prompt = false
   key("<C-s>")
   wait_for(function()
@@ -217,11 +255,14 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
   wait_for(function()
     return text(chat):find("Live", 1, true)
   end)
+  expected[#expected + 1] = { "## Assistant", "DiagnosticInfo" }
+  eq(headings(), expected)
   add({ type = "message_end", message = { role = "assistant", timestamp = 2, content = "Live answer" } })
   wait_for(function()
     return text(chat):find("Live answer", 1, true)
   end)
   eq(select(2, text(chat):gsub("Live", "")), 1)
+  eq(headings(), expected)
   key("q")
   api.nvim_set_current_win(side)
   key("<CR>")
@@ -232,6 +273,147 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
   wait_for(function()
     return text(chat):find("deck changed conversations", 1, true)
   end)
+  eq(activity(chat), nil)
+end
+
+T["shows send and agent progress at the bottom and wraps long replies"] = function()
+  omp.setup({ deck = true, opener = "enew | setlocal nowrap nolinebreak" })
+  local side = sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  local chat = api.nvim_get_current_buf()
+  local chat_win = api.nvim_get_current_win()
+  eq(vim.wo[chat_win].wrap, true)
+  eq(vim.wo[side].wrap, false)
+  key("<CR>")
+  local draft = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(draft, 0, -1, false, { "How is it going?" })
+  hold_prompt = true
+  key("<C-s>")
+  eq(activity(chat), "Sending…")
+  wait_for(function()
+    return commands[#commands].type == "prompt"
+  end)
+  local first_prompt = commands[#commands].id
+  add({ type = "session_settled" })
+  add({ type = "response", id = first_prompt, success = true })
+  local function expect_activity(expected)
+    wait_for(function()
+      return activity(chat) == expected
+    end)
+  end
+  expect_activity("Waiting for the agent…")
+  eq(text(draft), "")
+  add({ type = "agent_start" })
+  expect_activity("Working…")
+  add({
+    type = "message_update",
+    message = { role = "assistant" },
+    assistantMessageEvent = { type = "thinking_delta", delta = "not part of the transcript" },
+  })
+  expect_activity("Thinking…")
+  eq(text(chat):find("not part of the transcript", 1, true), nil)
+  add({ type = "extension_ui_request", method = "setStatus", statusText = "FYI" })
+  add({ type = "tool_execution_start", toolCallId = "one", toolName = "read" })
+  expect_activity("Running read…")
+  add({ type = "tool_execution_end", toolCallId = "one" })
+  local reply = ("A long reply "):rep(api.nvim_win_get_width(chat_win))
+  add({
+    type = "message_update",
+    message = { role = "assistant" },
+    assistantMessageEvent = { type = "text_delta", delta = reply },
+  })
+  expect_activity("Replying…")
+  local row = api.nvim_buf_line_count(chat) - 2
+  eq(api.nvim_win_text_height(chat_win, { start_row = row, end_row = row }).all > 1, true)
+  api.nvim_buf_set_lines(draft, 0, -1, false, { "Follow-up" })
+  key("<C-s>")
+  wait_for(function()
+    return commands[#commands].id ~= first_prompt
+  end)
+  local follow_up = commands[#commands].id
+  add({ type = "response", id = follow_up, success = true })
+  add({ type = "message_end", message = { role = "assistant", content = reply, timestamp = 3 } })
+  add({ type = "agent_end" })
+  add({ type = "prompt_result", id = first_prompt, status = "success", sessionSettled = true })
+  expect_activity("Waiting for the agent…")
+  add({ type = "agent_start" })
+  add({ type = "agent_end", isTerminal = false, yielded = true, awaitingAsyncWork = true })
+  expect_activity("Waiting for background work…")
+  add({ type = "prompt_result", id = follow_up, status = "success", sessionSettled = true })
+  expect_activity(nil)
+  eq(api.nvim_buf_get_lines(chat, row, row + 1, false), { reply })
+end
+
+local function check_prompt_across_replay_gap(late_status)
+  omp.setup({ deck = true })
+  local side = sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  local chat_win, chat = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  key("<CR>")
+  api.nvim_buf_set_lines(0, 0, -1, false, { "Finish while hidden" })
+  key("<C-s>")
+  wait_for(function()
+    return activity(chat) == "Waiting for the agent…"
+  end)
+  local prompt_id = commands[#commands].id
+  if late_status then
+    add({ type = "agent_start" })
+    add({ type = "tool_execution_start", toolCallId = "one", toolName = "read" })
+    wait_for(function()
+      return activity(chat) == "Running read…"
+    end)
+  end
+  api.nvim_set_current_win(chat_win)
+  key("q")
+  eq(#vim.fn.win_findbuf(chat), 0)
+
+  local saved = late_status and "Still running" or "Finished while hidden"
+  if late_status then
+    add({ type = "tool_execution_update", toolCallId = "one" })
+  else
+    add({ type = "prompt_result", id = prompt_id, status = "success", sessionSettled = true })
+  end
+  replay_from = #frames + 1
+  messages[#messages + 1] = { role = late_status and "user" or "assistant", content = saved, timestamp = 2 }
+
+  api.nvim_set_current_win(side)
+  select_direct_row()
+  key("<CR>")
+  wait_for(function()
+    return api.nvim_get_current_buf() == chat and text(chat):find(saved, 1, true)
+  end)
+  eq(activity(chat), nil)
+
+  if late_status then
+    local reason = "Read did not finish: " .. late_status
+    add({ type = "tool_execution_end", toolCallId = "one" })
+    add({
+      type = "prompt_result",
+      id = prompt_id,
+      status = late_status,
+      error = { message = reason },
+      sessionSettled = true,
+    })
+    wait_for(function()
+      return notices[#notices] == "omp-deck: " .. reason
+    end)
+  end
+end
+
+T["clears acknowledged prompt activity when its result is lost in a replay gap"] = function()
+  check_prompt_across_replay_gap()
+end
+
+for _, status in ipairs({ "error", "aborted" }) do
+  T["reports a prompt result of " .. status .. " after reopening across a replay gap"] = function()
+    check_prompt_across_replay_gap(status)
+  end
 end
 
 local function check_same_tab_opener(opener, two_columns_only)
