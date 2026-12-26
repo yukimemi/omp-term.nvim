@@ -292,6 +292,17 @@ local function poll(c)
     end
     if data and type(data.cursor) == "number" and vim.islist(data.frames) then
       c.ready = data.ready == true and data.alive == true
+      local acknowledged
+      if data.reset then
+        -- Their results may have fallen out of the replay window. Keep them
+        -- through replay so any retained results can still report errors.
+        acknowledged = {}
+        for id in pairs(c.prompts) do
+          if not c.pending[id] then
+            acknowledged[#acknowledged + 1] = id
+          end
+        end
+      end
       local replay = c.cursor == nil or data.reset
       c.cursor = data.cursor
       if replay then
@@ -301,6 +312,11 @@ local function poll(c)
       end
       for _, frame in ipairs(data.frames) do
         event(c, frame)
+      end
+      if acknowledged then
+        for _, id in ipairs(acknowledged) do
+          c.prompts[id] = nil
+        end
       end
       c.ended = data.alive ~= true
       if c.ended then

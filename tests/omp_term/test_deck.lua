@@ -9,6 +9,7 @@ local session = { id = "omp-session", name = "Direct conversation" }
 local selections =
   { { id = "direct-other", sessionId = "omp-session-other" }, { id = "direct-target", sessionId = session.id } }
 local server, clients, frames, commands, notices, root, url, requests, switched, reject_prompt, hold_prompt
+local replay_from, messages
 
 local function add(frame)
   frames[#frames + 1] = frame
@@ -24,23 +25,19 @@ local function http(method, path, body)
   end
   if method == "GET" and path:find("/api/direct/direct-target/events?", 1, true) == 1 then
     local after = tonumber(path:match("after=(%d+)"))
+    local reset = after < replay_from - 1
     local next_frames = {}
-    for i = after + 1, #frames do
+    for i = math.max(after + 1, replay_from), #frames do
       next_frames[#next_frames + 1] = frames[i]
     end
-    return 200, vim.json.encode({ cursor = #frames, frames = next_frames, alive = true, ready = true })
+    return 200, vim.json.encode({ cursor = #frames, frames = next_frames, reset = reset, alive = true, ready = true })
   end
   if method == "POST" and path:find("/api/direct/direct-target/command?", 1, true) == 1 then
     local command = vim.json.decode(body)
     commands[#commands + 1] = command
     local response = { type = "response", id = command.id, success = true }
     if command.type == "get_messages" then
-      response.data = {
-        messages = {
-          { role = "user", content = "Earlier question", timestamp = 0 },
-          { role = "assistant", content = "Earlier answer: `code`\n## You", timestamp = 1 },
-        },
-      }
+      response.data = { messages = messages }
     elseif command.type == "prompt" then
       if hold_prompt then
         return 202, ""
@@ -142,6 +139,11 @@ local T = test.new_set({
     pre_case = function()
       clients, frames, commands, notices, requests = {}, {}, {}, {}, {}
       switched, reject_prompt, hold_prompt = false, false, false
+      replay_from = 1
+      messages = {
+        { role = "user", content = "Earlier question", timestamp = 0 },
+        { role = "assistant", content = "Earlier answer: `code`\n## You", timestamp = 1 },
+      }
       while #selections > 2 do
         table.remove(selections)
       end
@@ -343,6 +345,38 @@ T["shows send and agent progress at the bottom and wraps long replies"] = functi
   add({ type = "prompt_result", id = follow_up, status = "success", sessionSettled = true })
   expect_activity(nil)
   eq(api.nvim_buf_get_lines(chat, row, row + 1, false), { reply })
+end
+
+T["clears acknowledged prompt activity when its result is lost in a replay gap"] = function()
+  omp.setup({ deck = true })
+  local side = sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  local chat_win, chat = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  key("<CR>")
+  api.nvim_buf_set_lines(0, 0, -1, false, { "Finish while hidden" })
+  key("<C-s>")
+  wait_for(function()
+    return activity(chat) == "Waiting for the agent…"
+  end)
+  local prompt_id = commands[#commands].id
+  api.nvim_set_current_win(chat_win)
+  key("q")
+  eq(#vim.fn.win_findbuf(chat), 0)
+
+  add({ type = "prompt_result", id = prompt_id, status = "success", sessionSettled = true })
+  replay_from = #frames + 1
+  messages[#messages + 1] = { role = "assistant", content = "Finished while hidden", timestamp = 2 }
+
+  api.nvim_set_current_win(side)
+  select_direct_row()
+  key("<CR>")
+  wait_for(function()
+    return api.nvim_get_current_buf() == chat and text(chat):find("Finished while hidden", 1, true)
+  end)
+  eq(activity(chat), nil)
 end
 
 local function check_same_tab_opener(opener, two_columns_only)
