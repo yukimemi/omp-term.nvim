@@ -1,5 +1,6 @@
 local M = {}
 local api = vim.api
+local headings_ns = api.nvim_create_namespace("omp_term_chat_headings")
 
 function M.scratch(filetype)
   local buf = api.nvim_create_buf(false, true)
@@ -39,6 +40,15 @@ function M.show_prompt(c)
 end
 
 function M.render(c, lines, first)
+  api.nvim_buf_clear_namespace(c.buf, headings_ns, first, -1)
+  local headings = {}
+  for i, line in ipairs(lines) do
+    if type(line) == "table" then
+      headings[i] = line.group
+      lines[i] = line.text
+    end
+  end
+
   local last = api.nvim_buf_line_count(c.buf)
   local follow = {}
   for _, win in ipairs(vim.fn.win_findbuf(c.buf)) do
@@ -49,17 +59,20 @@ function M.render(c, lines, first)
   vim.bo[c.buf].modifiable = true
   api.nvim_buf_set_lines(c.buf, first, -1, false, lines)
   vim.bo[c.buf].modifiable = false
+  for i, group in pairs(headings) do
+    api.nvim_buf_set_extmark(c.buf, headings_ns, first + i - 1, 0, { end_col = #lines[i], hl_group = group })
+  end
   last = api.nvim_buf_line_count(c.buf)
   for _, win in ipairs(follow) do
     api.nvim_win_set_cursor(win, { last, 0 })
   end
 end
 
-function M.lines_for(label, text)
+function M.lines_for(label, text, group)
   if text == "" then
     return {}
   end
-  local lines = { "## " .. label, "" }
+  local lines = { { text = "## " .. label, group = group }, "" }
   vim.list_extend(lines, vim.split(text:gsub("\r\n", "\n"), "\n", { plain = true }))
   lines[#lines + 1] = ""
   return lines
