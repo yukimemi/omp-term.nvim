@@ -406,7 +406,8 @@ for _, narrow in ipairs({ true, false }) do
   local window = narrow and "a reused editor" or "a new split"
   T["preserves the editor after a console fails to start in " .. window] = function()
     local editor, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-    api.nvim_buf_set_lines(buf, 0, -1, false, { "unsaved text" })
+    api.nvim_buf_set_lines(buf, 0, -1, false, { "editor text" })
+    vim.bo[buf].modified = not narrow
     vim.bo[buf].bufhidden = "wipe"
     vim.cmd.OmpSessions()
     local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
@@ -426,10 +427,31 @@ for _, narrow in ipairs({ true, false }) do
     eq(notices[1]:find("failed to start", 1, true) ~= nil, true)
     eq(api.nvim_get_current_win(), editor)
     eq(api.nvim_win_get_buf(editor), buf)
-    eq(api.nvim_buf_get_lines(buf, 0, -1, false), { "unsaved text" })
+    eq(api.nvim_buf_get_lines(buf, 0, -1, false), { "editor text" })
     eq(api.nvim_win_get_buf(side), side_buf)
     eq(#api.nvim_tabpage_list_wins(0), 2)
   end
+end
+
+T["uses a new tab rather than discarding unsaved edits when the split cannot fit"] = function()
+  local tab, editor, buf = api.nvim_get_current_tabpage(), api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(buf, 0, -1, false, { "unsaved text" })
+  vim.bo[buf].bufhidden = "wipe"
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  finish(collab, ok)
+  vim.o.winwidth = math.floor(vim.o.columns / 2)
+  vim.o.winminwidth = math.floor(vim.o.columns * 7 / 16)
+
+  local c = assert(console.open(terminal_cmd, root))
+  terminal_job = c.job
+
+  eq(api.nvim_get_current_tabpage() ~= tab, true)
+  eq(api.nvim_get_current_buf(), c.buf)
+  eq(api.nvim_win_get_buf(editor), buf)
+  eq(api.nvim_buf_get_lines(buf, 0, -1, false), { "unsaved text" })
+  eq(vim.bo[buf].modified, true)
+  eq(api.nvim_win_get_buf(side), side_buf)
 end
 
 T["honors bufhidden after successfully starting a console in a reused editor"] = function()

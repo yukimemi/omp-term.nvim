@@ -709,16 +709,55 @@ local function no_split_room(err)
   return tostring(err):find("E36:", 1, true) ~= nil
 end
 
-local function standalone_split(opener)
-  if opener:find("\n", 1, true) then
-    return false
+local function parse_command(command)
+  if not command:find("\n", 1, true) then
+    local ok, parsed = pcall(api.nvim_parse_cmd, command, {})
+    if ok then
+      return parsed
+    end
   end
-  local ok, parsed = pcall(api.nvim_parse_cmd, opener, {})
-  return ok
+end
+
+local function standalone_split(parsed)
+  return parsed
     and parsed.nextcmd == ""
     and #parsed.args == 0
     and parsed.mods.tab == -1
     and (parsed.cmd == "split" or parsed.cmd == "vsplit" or parsed.cmd == "new" or parsed.cmd == "vnew")
+end
+
+local tab_commands = {
+  tabnew = true,
+  tabedit = true,
+  tabnext = true,
+  tabprevious = true,
+  tabNext = true,
+  tabfirst = true,
+  tabrewind = true,
+  tablast = true,
+}
+
+local function run_opener(opener)
+  local parsed = parse_command(opener)
+  if parsed and tab_commands[parsed.cmd] and parsed.nextcmd ~= "" then
+    local tail = parsed.nextcmd
+    if standalone_split(parse_command(tail)) and opener:sub(-#tail) == tail then
+      local head = opener:sub(1, #opener - #tail):match("^(.*)|%s*$")
+      if head then
+        -- Catch only the final split's error, not an error raised while changing tabs.
+        local source = api.nvim_get_current_tabpage()
+        local ok, err = pcall(vim.cmd, head)
+        if not ok then
+          return false, err, false
+        end
+        local switched = api.nvim_get_current_tabpage() ~= source
+        ok, err = pcall(vim.cmd, tail)
+        return ok, err, switched
+      end
+    end
+  end
+  local ok, err = pcall(vim.cmd, opener)
+  return ok, err, not ok and standalone_split(parsed)
 end
 
 local function open_side_split(view)
@@ -758,7 +797,7 @@ function M.open_content(opener)
       vim.bo[side.buf].bufhidden = "hide"
     end
   end
-  local opened, err = pcall(vim.cmd, opener)
+  local opened, err, can_reuse = run_opener(opener)
   for side, hidden in pairs(guarded) do
     side.opening_content = nil
     if api.nvim_buf_is_valid(side.buf) then
@@ -776,12 +815,16 @@ function M.open_content(opener)
   end
 
   local dest = visible()
-  -- Ex stops at the first error. For a compound opener we cannot tell what ran.
-  if not opened and (not (view or dest) or not no_split_room(err) or not standalone_split(opener)) then
+  if not opened and (not (view or dest) or not no_split_room(err) or not can_reuse) then
     error(err, 0)
   end
   if dest and api.nvim_get_current_win() == dest.win and not from_sidebar(dest) then
     open_side_split(dest)
+  elseif not opened and vim.bo.modified then
+    local hidden = vim.bo.bufhidden
+    if hidden == "unload" or hidden == "delete" or hidden == "wipe" then
+      vim.cmd("tabnew")
+    end
   end
 end
 

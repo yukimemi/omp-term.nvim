@@ -394,24 +394,34 @@ T["honors tabnew when the sidebar is the only window and cannot split"] = functi
   check_tab_opener("tabnew", true, true)
 end
 
-T["reports a split failure after switching tabs without reopening the sidebar"] = function()
-  omp.setup({ opener = "tabnew | botright vsplit" })
+T["opens the chat in the opener's new tab when its final split cannot fit"] = function()
+  check_tab_opener("tabnew | botright vsplit", true, true)
+  eq(#api.nvim_list_tabpages(), 2)
+  eq(#api.nvim_tabpage_list_wins(0), 1)
+end
+
+T["does not ignore a split error from a tab-opening autocommand"] = function()
+  omp.setup({ opener = "tabnew | split" })
   local tab, origin = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
-  vim.cmd.OmpSessions()
-  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
   api.nvim_win_close(origin, false)
   vim.o.winwidth = vim.o.columns
   vim.o.winminwidth = math.floor(vim.o.columns / 2) + 1
+  api.nvim_create_autocmd("TabNewEntered", {
+    once = true,
+    callback = function()
+      vim.cmd("botright vsplit")
+    end,
+  })
 
   local ok, err = pcall(omp.open_window)
 
   eq(ok, false)
   eq(tostring(err):find("E36:", 1, true) ~= nil, true)
   eq(api.nvim_get_current_tabpage() ~= tab, true)
-  eq(#api.nvim_list_tabpages(), 2)
-  eq(api.nvim_tabpage_list_wins(tab), { side })
-  eq(api.nvim_win_get_buf(side), side_buf)
   eq(#api.nvim_tabpage_list_wins(0), 1)
+  eq(api.nvim_win_get_buf(side), side_buf)
 end
 
 T["uses a new tab when the default split cannot fit"] = function()
