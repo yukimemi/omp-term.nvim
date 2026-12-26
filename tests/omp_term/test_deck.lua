@@ -347,7 +347,7 @@ T["shows send and agent progress at the bottom and wraps long replies"] = functi
   eq(api.nvim_buf_get_lines(chat, row, row + 1, false), { reply })
 end
 
-T["clears acknowledged prompt activity when its result is lost in a replay gap"] = function()
+local function check_prompt_across_replay_gap(late_status)
   omp.setup({ deck = true })
   local side = sidebar()
   key("<CR>")
@@ -362,21 +362,58 @@ T["clears acknowledged prompt activity when its result is lost in a replay gap"]
     return activity(chat) == "Waiting for the agent…"
   end)
   local prompt_id = commands[#commands].id
+  if late_status then
+    add({ type = "agent_start" })
+    add({ type = "tool_execution_start", toolCallId = "one", toolName = "read" })
+    wait_for(function()
+      return activity(chat) == "Running read…"
+    end)
+  end
   api.nvim_set_current_win(chat_win)
   key("q")
   eq(#vim.fn.win_findbuf(chat), 0)
 
-  add({ type = "prompt_result", id = prompt_id, status = "success", sessionSettled = true })
+  local saved = late_status and "Still running" or "Finished while hidden"
+  if late_status then
+    add({ type = "tool_execution_update", toolCallId = "one" })
+  else
+    add({ type = "prompt_result", id = prompt_id, status = "success", sessionSettled = true })
+  end
   replay_from = #frames + 1
-  messages[#messages + 1] = { role = "assistant", content = "Finished while hidden", timestamp = 2 }
+  messages[#messages + 1] = { role = late_status and "user" or "assistant", content = saved, timestamp = 2 }
 
   api.nvim_set_current_win(side)
   select_direct_row()
   key("<CR>")
   wait_for(function()
-    return api.nvim_get_current_buf() == chat and text(chat):find("Finished while hidden", 1, true)
+    return api.nvim_get_current_buf() == chat and text(chat):find(saved, 1, true)
   end)
   eq(activity(chat), nil)
+
+  if late_status then
+    local reason = "Read did not finish: " .. late_status
+    add({ type = "tool_execution_end", toolCallId = "one" })
+    add({
+      type = "prompt_result",
+      id = prompt_id,
+      status = late_status,
+      error = { message = reason },
+      sessionSettled = true,
+    })
+    wait_for(function()
+      return notices[#notices] == "omp-deck: " .. reason
+    end)
+  end
+end
+
+T["clears acknowledged prompt activity when its result is lost in a replay gap"] = function()
+  check_prompt_across_replay_gap()
+end
+
+for _, status in ipairs({ "error", "aborted" }) do
+  T["reports a prompt result of " .. status .. " after reopening across a replay gap"] = function()
+    check_prompt_across_replay_gap(status)
+  end
 end
 
 local function check_same_tab_opener(opener, two_columns_only)

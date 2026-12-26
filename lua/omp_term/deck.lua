@@ -197,12 +197,12 @@ local function event(c, frame)
       pending.done(nil, type(frame.error) == "string" and frame.error or "omp rejected the command")
     end
   elseif kind == "prompt_result" then
-    if type(id) == "string" and c.prompts[id] then
+    if type(id) == "string" and (c.prompts[id] or c.replay_gap_prompts[id]) then
       if frame.status == "aborted" or frame.status == "error" then
         local err = type(frame.error) == "table" and frame.error.message or frame.error
         notify(type(err) == "string" and err or "prompt " .. frame.status)
       end
-      c.prompts[id] = nil
+      c.prompts[id], c.replay_gap_prompts[id] = nil, nil
     end
     if frame.sessionSettled then
       settle(c)
@@ -292,14 +292,12 @@ local function poll(c)
     end
     if data and type(data.cursor) == "number" and vim.islist(data.frames) then
       c.ready = data.ready == true and data.alive == true
-      local acknowledged
       if data.reset then
-        -- Their results may have fallen out of the replay window. Keep them
-        -- through replay so any retained results can still report errors.
-        acknowledged = {}
+        -- A missing result may be lost or still on its way. Keep the ID for
+        -- error reporting without using it as a sign of activity.
         for id in pairs(c.prompts) do
           if not c.pending[id] then
-            acknowledged[#acknowledged + 1] = id
+            c.prompts[id], c.replay_gap_prompts[id] = nil, true
           end
         end
       end
@@ -312,11 +310,6 @@ local function poll(c)
       end
       for _, frame in ipairs(data.frames) do
         event(c, frame)
-      end
-      if acknowledged then
-        for _, id in ipairs(acknowledged) do
-          c.prompts[id] = nil
-        end
       end
       c.ended = data.alive ~= true
       if c.ended then
@@ -436,6 +429,7 @@ local function open(url, id, session)
       buf = chat_buffer.scratch("omp-deck"),
       pending = {},
       prompts = {},
+      replay_gap_prompts = {},
       tools = {},
       tail = 2,
       reload_at = 0,
