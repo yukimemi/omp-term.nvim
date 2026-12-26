@@ -2,7 +2,7 @@ if exists('b:current_syntax')
   finish
 endif
 
-let s:prefix = &l:syntax ==# 'omp-magi' ? 'ompMagi' : 'ompChat'
+let s:prefix = get(b:, 'omp_chat_syntax_prefix', 'ompChat')
 execute 'syntax region ' . s:prefix . 'Bold start=/\*\*/ skip=/\\./ end=/\*\*/ oneline'
 execute 'syntax region ' . s:prefix . 'Italic start=/\%(\*\)\@<!\*\ze[^*[:space:]]/ skip=/\\./ end=/\S\zs\*/ oneline'
 execute 'syntax region ' . s:prefix . 'Code start=/\%(`\)\@<!`\%(`\)\@!/ end=/`/ oneline'
