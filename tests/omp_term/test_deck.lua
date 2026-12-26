@@ -303,32 +303,36 @@ T["uses the original editor when the opener returns to the sidebar"] = function(
   eq(api.nvim_win_get_buf(side), side_buf)
 end
 
-local function check_closed_sidebar(opener)
-  omp.setup({ opener = opener })
-  local tab, origin = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
+T["does not reopen a sidebar explicitly closed by the opener"] = function()
+  omp.setup({ opener = "only | botright vsplit" })
+  local origin = api.nvim_get_current_win()
   vim.cmd.OmpSessions()
   local side_buf = api.nvim_get_current_buf()
+  vim.o.winwidth = math.floor(vim.o.columns * 3 / 8)
+  vim.o.winminwidth = vim.o.winwidth
 
   omp.open_window()
 
-  local wins = vim.fn.win_findbuf(side_buf)
-  eq(#wins, 1)
-  eq(api.nvim_win_get_tabpage(wins[1]), tab)
-  eq(api.nvim_win_get_position(wins[1])[2], 0)
-  eq(#api.nvim_tabpage_list_wins(tab), 2)
-  return tab, origin
+  eq(api.nvim_buf_is_valid(side_buf), false)
+  eq(#api.nvim_tabpage_list_wins(0), 2)
+  eq(api.nvim_get_current_win() ~= origin, true)
 end
 
-T["restores the sidebar when an opener closes the other windows"] = function()
-  local tab, origin = check_closed_sidebar("only | enew")
-  eq(api.nvim_get_current_tabpage(), tab)
+T["protects a destination sidebar when the source has none"] = function()
+  local source = api.nvim_get_current_tabpage()
+  vim.cmd.tabnew()
+  local target = api.nvim_get_current_tabpage()
+  local origin = api.nvim_get_current_win()
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_set_current_tabpage(source)
+  omp.setup({ opener = "tabnext | enew" })
+
+  omp.open_window()
+
+  eq(api.nvim_get_current_tabpage(), target)
   eq(api.nvim_get_current_win(), origin)
-end
-
-T["restores a closed sidebar in its original tab without leaving the destination tab"] = function()
-  local tab = check_closed_sidebar("only | tabnew")
-  eq(api.nvim_get_current_tabpage() ~= tab, true)
-  eq(#api.nvim_tabpage_list_wins(0), 1)
+  eq(api.nvim_win_get_buf(side), side_buf)
 end
 
 local function check_tab_opener(opener, close_origin, narrow)

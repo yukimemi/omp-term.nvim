@@ -709,20 +709,6 @@ local function no_split_room(err)
   return tostring(err):find("E36:", 1, true) ~= nil
 end
 
-local function reopen_sidebar(view)
-  local target = api.nvim_tabpage_get_win(view.tab)
-  local width = require("omp_term").config.sessions_width
-  local ok, win = pcall(api.nvim_win_call, target, function()
-    return api.nvim_open_win(view.buf, false, { split = "left", win = -1, width = width })
-  end)
-  if ok then
-    view.win = win
-    set_sidebar_window_options(win)
-  elseif not no_split_room(win) then
-    error(win, 0)
-  end
-end
-
 local function open_side_split(view)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
@@ -741,43 +727,46 @@ local function open_side_split(view)
 end
 
 function M.open_content(opener)
-  local view = visible()
-  if not view then
+  if not next(views) then
     vim.cmd(opener)
     return
   end
-  if api.nvim_get_current_win() == view.win then
+  local view = visible()
+  if view and api.nvim_get_current_win() == view.win then
     from_sidebar(view)
   end
 
-  -- Keep the sidebar buffer alive, but let the entire Ex command run before
-  -- restoring it: an initial :enew may be followed by an explicit :tabnew.
-  local opening = view.opening_content
-  local locked, hidden = vim.wo[view.win].winfixbuf, vim.bo[view.buf].bufhidden
-  view.opening_content = true
-  vim.wo[view.win].winfixbuf, vim.bo[view.buf].bufhidden = false, "hide"
+  -- An opener can switch tabs and reuse the destination window. Keep sidebar
+  -- buffers until it returns so even a compound opener runs to completion.
+  local guarded = {}
+  for _, side in pairs(views) do
+    if valid(side) and not side.opening_content then
+      guarded[side] = vim.bo[side.buf].bufhidden
+      side.opening_content = true
+      vim.bo[side.buf].bufhidden = "hide"
+    end
+  end
   local opened, err = pcall(vim.cmd, opener)
-  view.opening_content = opening
-  if api.nvim_buf_is_valid(view.buf) then
-    if not api.nvim_win_is_valid(view.win) and views[view.tab] == view and api.nvim_tabpage_is_valid(view.tab) then
-      reopen_sidebar(view)
-    end
-    if api.nvim_win_is_valid(view.win) then
-      if api.nvim_win_get_buf(view.win) ~= view.buf then
-        api.nvim_win_set_buf(view.win, view.buf)
+  for side, hidden in pairs(guarded) do
+    side.opening_content = nil
+    if api.nvim_buf_is_valid(side.buf) then
+      if api.nvim_win_is_valid(side.win) then
+        if api.nvim_win_get_buf(side.win) ~= side.buf then
+          api.nvim_win_set_buf(side.win, side.buf)
+        end
+        vim.bo[side.buf].bufhidden = hidden
+      elseif hidden == "wipe" and #vim.fn.win_findbuf(side.buf) == 0 then
+        api.nvim_buf_delete(side.buf, { force = true })
+      else
+        vim.bo[side.buf].bufhidden = hidden
       end
-      vim.wo[view.win].winfixbuf = locked
-    end
-    vim.bo[view.buf].bufhidden = hidden
-    if not api.nvim_win_is_valid(view.win) and hidden == "wipe" and #vim.fn.win_findbuf(view.buf) == 0 then
-      api.nvim_buf_delete(view.buf, { force = true })
     end
   end
 
-  if not opened and not no_split_room(err) then
+  local dest = visible()
+  if not opened and (not (view or dest) or not no_split_room(err)) then
     error(err, 0)
   end
-  local dest = visible()
   if dest and api.nvim_get_current_win() == dest.win and not from_sidebar(dest) then
     open_side_split(dest)
   end
