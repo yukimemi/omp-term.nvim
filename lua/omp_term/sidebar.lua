@@ -726,16 +726,29 @@ local function open_side_split(view)
   reset_window_options()
 end
 
+local function restore_sidebar(side, hidden)
+  if not api.nvim_buf_is_valid(side.buf) then
+    return
+  end
+  vim.bo[side.buf].bufhidden = hidden
+  if api.nvim_win_is_valid(side.win) then
+    if api.nvim_win_get_buf(side.win) ~= side.buf then
+      -- Bypass winfixbuf without abandoning edits made by the opener.
+      api.nvim_win_call(side.win, function()
+        vim.cmd("hide buffer! " .. side.buf)
+      end)
+      set_sidebar_window_options(side.win)
+    end
+  elseif hidden == "wipe" and #vim.fn.win_findbuf(side.buf) == 0 then
+    api.nvim_buf_delete(side.buf, { force = true })
+  end
+end
+
 function M.open_content(opener)
   if not next(views) then
     vim.cmd(opener)
     return
   end
-  local view = visible()
-  if view and api.nvim_get_current_win() == view.win then
-    from_sidebar(view)
-  end
-
   -- An opener can switch tabs and reuse the destination window. Keep sidebar
   -- buffers until it returns so even a compound opener runs to completion.
   local guarded = {}
@@ -748,19 +761,10 @@ function M.open_content(opener)
   end
   local opened, err = pcall(vim.cmd, opener)
   for side, hidden in pairs(guarded) do
+    local restored, restore_err = pcall(restore_sidebar, side, hidden)
     side.opening_content = nil
-    if api.nvim_buf_is_valid(side.buf) then
-      if api.nvim_win_is_valid(side.win) then
-        if api.nvim_win_get_buf(side.win) ~= side.buf then
-          api.nvim_win_set_buf(side.win, side.buf)
-          set_sidebar_window_options(side.win)
-        end
-        vim.bo[side.buf].bufhidden = hidden
-      elseif hidden == "wipe" and #vim.fn.win_findbuf(side.buf) == 0 then
-        api.nvim_buf_delete(side.buf, { force = true })
-      else
-        vim.bo[side.buf].bufhidden = hidden
-      end
+    if opened and not restored then
+      opened, err = false, restore_err
     end
   end
 
@@ -796,6 +800,7 @@ local function open_external(view, entry)
       return
     end
     if show then
+      from_sidebar(view)
       show()
     elseif err then
       vim.notify("omp-deck: " .. err, vim.log.levels.WARN)

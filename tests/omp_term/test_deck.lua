@@ -275,7 +275,7 @@ for _, tail in ipairs({ "tabnew", "tabnext" }) do
 
     eq(ok, false)
     eq(tostring(err):find("E36:", 1, true) ~= nil, true)
-    eq(api.nvim_get_current_win(), editor)
+    eq(api.nvim_get_current_win(), side)
     eq(api.nvim_win_get_buf(editor), editor_buf)
     eq(api.nvim_win_get_buf(side), side_buf)
     eq(api.nvim_tabpage_list_wins(target), { target_win })
@@ -316,6 +316,7 @@ T["does not reopen a sidebar explicitly closed by the opener"] = function()
   local side_buf = api.nvim_get_current_buf()
   vim.o.winwidth = math.floor(vim.o.columns * 3 / 8)
   vim.o.winminwidth = vim.o.winwidth
+  api.nvim_set_current_win(origin)
 
   omp.open_window()
 
@@ -417,6 +418,23 @@ T["leaves just the sidebar when a configured opener fails"] = function()
   eq(ok, false)
   eq(tostring(err):find("opener failed", 1, true) ~= nil, true)
   eq(api.nvim_tabpage_list_wins(0), { side })
+end
+
+T["restores a lone sidebar locked on another buffer without masking the opener error"] = function()
+  omp.setup({ opener = "enew | setlocal winfixbuf | throw 'opener failed'" })
+  local origin = api.nvim_get_current_win()
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+  api.nvim_win_close(origin, false)
+
+  local ok, err = pcall(omp.open_window)
+  vim.wo[side].winfixbuf = false
+
+  eq(ok, false)
+  eq(tostring(err):find("opener failed", 1, true) ~= nil, true)
+  eq(api.nvim_tabpage_list_wins(0), { side })
+  eq(api.nvim_win_get_buf(side), side_buf)
+  eq(vim.bo[side_buf].bufhidden, "wipe")
 end
 
 T["honors the tab modifier when the sidebar is the only window"] = function()
