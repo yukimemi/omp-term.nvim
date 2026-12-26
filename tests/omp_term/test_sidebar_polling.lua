@@ -2,8 +2,11 @@ local test = require("mini.test")
 local eq = test.expect.equality
 local api, uv = vim.api, vim.uv
 local omp = require("omp_term")
+local console = require("omp_term.console")
 local original_config = vim.deepcopy(omp.config)
-local notify = vim.notify
+local notify, jobstart = vim.notify, vim.fn.jobstart
+local terminal_cmd = { vim.v.progpath, "--headless", "-u", "NONE" }
+local terminal_job
 local agent_dir = vim.env.PI_CODING_AGENT_DIR
 local host = package.loaded["omp_term.host"]
 local mock_uv, queued, hosts, ancestry
@@ -90,6 +93,9 @@ local T = test.new_set({
       for _, op in ipairs({ "fs_scandir", "fs_stat", "fs_open", "fs_read", "fs_close" }) do
         mock_uv[op] = function(...)
           local args = { ... }
+          if type(args[#args]) ~= "function" then
+            return uv[op](...)
+          end
           local callback = table.remove(args)
           local value, err = uv[op](unpack(args))
           callback(err, value)
@@ -147,6 +153,15 @@ local T = test.new_set({
       vim.cmd("runtime plugin/omp_term.lua")
     end,
     post_case = function()
+      vim.fn.jobstart = jobstart
+      if terminal_job then
+        vim.fn.jobstop(terminal_job)
+        vim.fn.jobwait({ terminal_job }, 1000)
+        terminal_job = nil
+        assert(vim.wait(1000, function()
+          return #console.list() == 0
+        end))
+      end
       vim.cmd("silent! tabonly! | silent! only! | enew!")
       flush()
       for _, module in ipairs({ "sidebar", "sessions" }) do
@@ -358,6 +373,48 @@ T["cancels ownership batches on focus loss without replacing cached history"] = 
   eq(#leases, 1)
   finish(leases, lease_ok)
   eq(sidebar_text():find("New history", 1, true) ~= nil, true)
+end
+
+T["resumes history without replacing the sidebar when the opener returns to it"] = function()
+  omp.setup({ opener = "wincmd p" })
+  transcript("saved", "Saved history")
+  vim.fn.jobstart = function(args, opts)
+    if args[1] ~= omp.config.exe then
+      return jobstart(args, opts)
+    end
+    terminal_job = jobstart(terminal_cmd, opts)
+    return terminal_job
+  end
+  local editor = api.nvim_get_current_win()
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  vim.fn.maparg("<CR>", "n", false, true).callback()
+  finish(leases, lease_ok)
+
+  eq(api.nvim_get_current_win() ~= editor, true)
+  eq(vim.bo.buftype, "terminal")
+  eq(api.nvim_win_get_buf(side), side_buf)
+end
+
+T["shows a hidden running console without replacing the sidebar when the opener returns to it"] = function()
+  omp.setup({ opener = "enew" })
+  local c = assert(console.open(terminal_cmd, root))
+  terminal_job = c.job
+  vim.cmd("stopinsert | hide enew")
+  local editor = api.nvim_get_current_win()
+  omp.setup({ opener = "wincmd p" })
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  finish(collab, ok)
+  assert(vim.fn.search("^● ", "cw") > 0)
+  vim.fn.maparg("<CR>", "n", false, true).callback()
+
+  eq(api.nvim_get_current_win() ~= editor, true)
+  eq(api.nvim_get_current_buf(), c.buf)
+  eq(api.nvim_win_get_buf(side), side_buf)
 end
 
 T["lists saved history without a cancellation predicate"] = function()

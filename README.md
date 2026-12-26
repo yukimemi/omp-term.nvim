@@ -78,7 +78,11 @@ external Collab hosts (such as those started by omp-deck), and saved sessions ow
 (including omp-deck Direct sessions). History shows the most recently modified saved sessions across projects,
 with the session title (or first prompt) and project name. Empty transcripts are omitted from History.
 Collab guests and their published original session share one Running entry when the replica identifies its parent;
-selecting it prefers an existing console.
+selecting it prefers an existing console. Opening a session uses the configured `opener` without replacing the sidebar.
+If the opener leaves focus on the sidebar (for example, `enew` when the sidebar is the only window), the session
+opens in a split to its right, or a new tab if that split cannot fit. Errors from the configured opener are reported.
+The opener runs from the original window when available, including floats, and retains normal Ex behavior:
+`tabnew` opens a tab, `only` closes other windows, and a command such as `enew!` can discard unsaved edits.
 
 Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.
 The sidebar polls `omp collab list --json` asynchronously while visible in the current tab and Neovim has focus,
@@ -199,8 +203,8 @@ omp with `:Omp` when you want that shell.
 With `curl` on PATH and a deck build that supports local discovery, set `deck = true` to discover the deck on
 the same machine. For a specific or remote deck, set `deck_url` to its trusted dashboard base URL instead.
 Direct chat has the same write access as the browser. Pick its `external` row in `:OmpSessions` and press Enter.
-The browser and Neovim then use the
-same running conversation; neither attaches to the other's terminal or restarts omp. If the exact session
+An open chat in the current tab is focused; otherwise `opener` controls where it is shown. The browser and Neovim
+use the same running conversation; neither attaches to the other's terminal or restarts omp. If the exact session
 ID is not found, or the deck is unreachable, the plugin will not try to resume the transcript.
 
 The Direct chat buffer shows conversation history and live replies. Press Enter to focus the multiline prompt

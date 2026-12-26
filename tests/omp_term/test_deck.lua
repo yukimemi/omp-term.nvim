@@ -3,6 +3,8 @@ local omp = require("omp_term")
 local test = require("mini.test")
 local eq = test.expect.equality
 local original = { config = omp.config, system = vim.system, notify = vim.notify, home = uv.os_homedir }
+local winminwidth, winwidth = vim.o.winminwidth, vim.o.winwidth
+local hidden, state_home = vim.o.hidden, vim.env.XDG_STATE_HOME
 local session = { id = "omp-session", name = "Direct conversation" }
 local selections =
   { { id = "direct-other", sessionId = "omp-session-other" }, { id = "direct-target", sessionId = session.id } }
@@ -81,7 +83,14 @@ local function listen(handler)
 end
 
 local function wait_for(predicate)
-  assert(vim.wait(4000, predicate, 10), "timed out; last notice: " .. tostring(notices[#notices]))
+  if not vim.wait(4000, predicate, 10) then
+    error("timed out; " .. vim.inspect({
+      notice = notices[#notices],
+      requests = requests,
+      cursor = api.nvim_win_get_cursor(0),
+      visible = api.nvim_buf_get_lines(0, 0, -1, false),
+    }), 2)
+  end
 end
 
 local function text(buf)
@@ -92,8 +101,7 @@ local function key(keys)
   api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
 end
 
-local function sidebar()
-  vim.cmd.OmpSessions()
+local function select_direct_row()
   wait_for(function()
     return text(0):find("● " .. session.name, 1, true)
   end)
@@ -103,6 +111,11 @@ local function sidebar()
       return api.nvim_get_current_win()
     end
   end
+end
+
+local function sidebar()
+  vim.cmd.OmpSessions()
+  return select_direct_row()
 end
 
 local T = test.new_set({
@@ -116,6 +129,7 @@ local T = test.new_set({
       url, server = listen(http)
       root = vim.fn.tempname()
       vim.fn.mkdir(root, "p")
+      vim.env.XDG_STATE_HOME = root
       local listeners = vim.fs.joinpath(root, ".omp-deck", "listeners")
       vim.fn.mkdir(listeners, "p")
       vim.fn.writefile({ url }, vim.fs.joinpath(listeners, vim.fn.getpid() .. "-test.url"))
@@ -145,7 +159,11 @@ local T = test.new_set({
       vim.cmd("runtime plugin/omp_term.lua")
     end,
     post_case = function()
-      vim.cmd("silent! only! | enew!")
+      vim.o.winminwidth = winminwidth
+      vim.o.winwidth = winwidth
+      vim.o.hidden = hidden
+      vim.env.XDG_STATE_HOME = state_home
+      vim.cmd("silent! tabonly! | silent! only! | enew!")
       for _, buf in ipairs(api.nvim_list_bufs()) do
         if api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype:match("^omp%-deck") then
           api.nvim_buf_delete(buf, { force = true })
@@ -216,6 +234,330 @@ T["opens the exact live Direct conversation, keeps a rejected draft, and display
   end)
 end
 
+local function check_same_tab_opener(opener, two_columns_only)
+  omp.setup({ opener = opener })
+  local tab = api.nvim_get_current_tabpage()
+  local origin = api.nvim_get_current_win()
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_win_close(origin, false)
+
+  if two_columns_only then
+    vim.o.winwidth = math.floor(vim.o.columns * 3 / 8)
+    vim.o.winminwidth = vim.o.winwidth
+  end
+
+  api.nvim_win_set_cursor(side, { 2, 0 })
+  omp.open_window()
+
+  eq(api.nvim_get_current_tabpage(), tab)
+  eq(api.nvim_win_get_buf(side), side_buf)
+  eq(api.nvim_win_get_cursor(side), { 2, 0 })
+  eq(#api.nvim_tabpage_list_wins(tab), 2)
+  eq(api.nvim_win_get_position(side)[2], 0)
+  eq(api.nvim_win_get_position(0)[2] > 0, true)
+end
+
+T["opens beside the sidebar with enew after its original window closes"] = function()
+  check_same_tab_opener("enew")
+end
+
+T["opens beside the sidebar when the tab modifier does not create a window"] = function()
+  check_same_tab_opener("tab enew")
+end
+
+T["opens with the default opener when there is room for only two columns"] = function()
+  check_same_tab_opener(original.config.opener, true)
+end
+
+T["opens with vnew when there is room for only two columns"] = function()
+  check_same_tab_opener("botright vnew", true)
+end
+
+for _, tail in ipairs({ "tabnew", "tabnext" }) do
+  T["reports a split failure before " .. tail .. " without replacing the editor"] = function()
+    local target = api.nvim_get_current_tabpage()
+    local target_win, target_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+    vim.cmd.tabnew()
+    local editor, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+    local side = sidebar()
+    local side_buf = api.nvim_win_get_buf(side)
+    vim.o.winwidth = math.floor(vim.o.columns / 2)
+    vim.o.winminwidth = math.floor(vim.o.columns * 7 / 16)
+    omp.setup({ opener = "botright vsplit | " .. tail })
+
+    local ok, err = pcall(omp.open_window)
+
+    eq(ok, false)
+    eq(tostring(err):find("E36:", 1, true) ~= nil, true)
+    eq(api.nvim_get_current_win(), side)
+    eq(api.nvim_win_get_buf(editor), editor_buf)
+    eq(api.nvim_win_get_buf(side), side_buf)
+    eq(api.nvim_tabpage_list_wins(target), { target_win })
+    eq(api.nvim_win_get_buf(target_win), target_buf)
+    eq(#api.nvim_list_tabpages(), 2)
+  end
+end
+
+T["keeps the lone sidebar even with a forced opener"] = function()
+  check_same_tab_opener("enew!")
+end
+
+T["uses the content split when the opener returns to the lone sidebar"] = function()
+  check_same_tab_opener("wincmd p")
+end
+
+T["keeps the relative opener context when the original editor is modified"] = function()
+  omp.setup({ deck = true, opener = "wincmd p | enew" })
+  local origin, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(editor_buf, 0, -1, false, { "Unsaved editor changes" })
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  eq(api.nvim_get_current_win() ~= origin, true)
+  eq(api.nvim_win_get_buf(origin), editor_buf)
+  eq(text(editor_buf), "Unsaved editor changes")
+  eq(api.nvim_win_get_buf(side), side_buf)
+end
+
+T["reports an unforced enew error without losing the unsaved editor or sidebar"] = function()
+  omp.setup({ opener = "enew" })
+  vim.o.hidden = false
+  local origin, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(editor_buf, 0, -1, false, { "Unsaved editor changes" })
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_set_current_win(origin)
+
+  local ok, err = pcall(omp.open_window)
+
+  eq(ok, false)
+  eq(tostring(err):find("E37:", 1, true) ~= nil, true)
+  eq(api.nvim_win_get_buf(origin), editor_buf)
+  eq(text(editor_buf), "Unsaved editor changes")
+  eq(api.nvim_win_get_buf(side), side_buf)
+end
+
+T["does not reopen a sidebar explicitly closed by the opener"] = function()
+  omp.setup({ opener = "only | botright vsplit" })
+  local origin = api.nvim_get_current_win()
+  vim.cmd.OmpSessions()
+  local side_buf = api.nvim_get_current_buf()
+  vim.o.winwidth = math.floor(vim.o.columns * 3 / 8)
+  vim.o.winminwidth = vim.o.winwidth
+  api.nvim_set_current_win(origin)
+
+  omp.open_window()
+
+  eq(api.nvim_buf_is_valid(side_buf), false)
+  eq(#api.nvim_tabpage_list_wins(0), 2)
+  eq(api.nvim_get_current_win() ~= origin, true)
+end
+
+T["protects a destination sidebar when the source has none"] = function()
+  local source = api.nvim_get_current_tabpage()
+  vim.cmd.tabnew()
+  local target = api.nvim_get_current_tabpage()
+  local origin = api.nvim_get_current_win()
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_set_current_tabpage(source)
+  omp.setup({ opener = "tabnext | enew" })
+
+  omp.open_window()
+
+  eq(api.nvim_get_current_tabpage(), target)
+  eq(api.nvim_get_current_win() ~= origin, true)
+  eq(api.nvim_win_get_buf(side), side_buf)
+end
+
+local function check_tab_opener(opener, close_origin, narrow)
+  omp.setup({ opener = opener })
+  local tab = api.nvim_get_current_tabpage()
+  local origin = api.nvim_get_current_win()
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  if close_origin then
+    api.nvim_win_close(origin, false)
+  end
+  if narrow then
+    vim.o.winwidth = vim.o.columns
+    vim.o.winminwidth = math.floor(vim.o.columns / 2) + 1
+  end
+
+  omp.open_window()
+
+  eq(api.nvim_get_current_tabpage() ~= tab, true)
+  eq(api.nvim_win_get_tabpage(side), tab)
+  eq(api.nvim_win_get_buf(side), side_buf)
+  if close_origin then
+    eq(api.nvim_tabpage_list_wins(tab), { side })
+  end
+end
+
+T["honors a tab-opening opener without replacing the sidebar"] = function()
+  check_tab_opener("tabnew", false)
+end
+
+T["honors tabnew when the sidebar is the only window"] = function()
+  check_tab_opener("tabnew", true)
+end
+
+T["honors tabnew when the sidebar is the only window and cannot split"] = function()
+  check_tab_opener("tabnew", true, true)
+end
+
+T["uses a new tab when a window-reusing opener cannot split off the sidebar"] = function()
+  check_tab_opener("enew", true, true)
+  eq(#api.nvim_list_tabpages(), 2)
+end
+
+T["does not ignore a split error from a tab-opening autocommand"] = function()
+  omp.setup({ opener = "tabnew | split" })
+  local tab, origin = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+  api.nvim_win_close(origin, false)
+  vim.o.winwidth = vim.o.columns
+  vim.o.winminwidth = math.floor(vim.o.columns / 2) + 1
+  api.nvim_create_autocmd("TabNewEntered", {
+    once = true,
+    callback = function()
+      vim.cmd("botright vsplit")
+    end,
+  })
+
+  local ok, err = pcall(omp.open_window)
+
+  eq(ok, false)
+  eq(tostring(err):find("E36:", 1, true) ~= nil, true)
+  eq(api.nvim_get_current_tabpage() ~= tab, true)
+  eq(#api.nvim_tabpage_list_wins(0), 1)
+  eq(api.nvim_win_get_buf(side), side_buf)
+end
+
+T["leaves just the sidebar when a configured opener fails"] = function()
+  omp.setup({ deck = true, opener = "throw 'opener failed'" })
+  local origin = api.nvim_get_current_win()
+  local side = sidebar()
+  api.nvim_win_close(origin, false)
+  local ok, err = pcall(omp.open_window)
+  eq(ok, false)
+  eq(tostring(err):find("opener failed", 1, true) ~= nil, true)
+  eq(api.nvim_tabpage_list_wins(0), { side })
+end
+
+T["restores a lone sidebar locked on another buffer without masking the opener error"] = function()
+  omp.setup({ opener = "enew | setlocal winfixbuf | throw 'opener failed'" })
+  local origin = api.nvim_get_current_win()
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+  api.nvim_win_close(origin, false)
+
+  local ok, err = pcall(omp.open_window)
+  vim.wo[side].winfixbuf = false
+
+  eq(ok, false)
+  eq(tostring(err):find("opener failed", 1, true) ~= nil, true)
+  eq(api.nvim_tabpage_list_wins(0), { side })
+  eq(api.nvim_win_get_buf(side), side_buf)
+  eq(vim.bo[side_buf].bufhidden, "wipe")
+end
+
+T["honors the tab modifier when the sidebar is the only window"] = function()
+  check_tab_opener("tab split", true)
+end
+
+T["honors tabnew after a preceding command when the sidebar is the only window"] = function()
+  check_tab_opener("silent echo '' | tabnew", true)
+end
+
+T["honors tabnew after enew when the sidebar is the only window"] = function()
+  check_tab_opener("enew | tabnew", true)
+end
+
+T["honors tabnew after enew even when the sidebar cannot split"] = function()
+  check_tab_opener("enew | tabnew", true, true)
+  eq(#api.nvim_list_tabpages(), 2)
+end
+
+T["reuses the current tab with enew and hides only the draft whose transcript closes"] = function()
+  omp.setup({ deck = true })
+  sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck"
+  end)
+  local chat = api.nvim_get_current_buf()
+  key("<CR>")
+  local first_draft = api.nvim_get_current_win()
+  local draft_buf = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(draft_buf, 0, -1, false, { "Preserved across tabs" })
+  vim.cmd("tab split")
+  wait_for(function()
+    return api.nvim_get_current_buf() ~= draft_buf
+  end)
+  eq(api.nvim_win_get_buf(first_draft), draft_buf)
+  vim.cmd.tabclose()
+
+  vim.cmd.tabnew()
+  local tab = api.nvim_get_current_tabpage()
+  local origin = api.nvim_get_current_win()
+  local side = sidebar()
+  key("<CR>")
+  wait_for(function()
+    return api.nvim_get_current_buf() == chat
+  end)
+  eq(api.nvim_get_current_tabpage(), tab)
+  eq(api.nvim_get_current_win(), origin)
+  eq(vim.bo[api.nvim_win_get_buf(side)].filetype, "omp-sessions")
+  key("<CR>")
+  local second_draft = api.nvim_get_current_win()
+  eq(api.nvim_get_current_buf(), draft_buf)
+  api.nvim_set_current_win(origin)
+  key("q")
+  wait_for(function()
+    return not api.nvim_win_is_valid(second_draft)
+  end)
+  eq(api.nvim_win_get_buf(first_draft), draft_buf)
+  eq(text(draft_buf), "Preserved across tabs")
+end
+
+T["still hides drafts belonging to a replaced Direct chat"] = function()
+  omp.setup({ deck = true })
+  local side = sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  local old_win, old_chat = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  key("<CR>")
+  local draft_win = api.nvim_get_current_win()
+  switched = true
+  wait_for(function()
+    return text(old_chat):find("deck changed conversations", 1, true)
+  end)
+
+  switched = false
+  vim.cmd.tabnew()
+  sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  eq(api.nvim_get_current_buf() ~= old_chat, true)
+  api.nvim_set_current_win(old_win)
+  key("q")
+  wait_for(function()
+    return not api.nvim_win_is_valid(draft_win)
+  end)
+  eq(api.nvim_win_is_valid(side), true)
+end
+
 T["rebuilds state from replay and survives deleting the chat or draft buffer"] = function()
   omp.setup({ deck = true })
   add({ type = "extension_ui_request", method = "select" })
@@ -233,6 +575,7 @@ T["rebuilds state from replay and survives deleting the chat or draft buffer"] =
   local chat = api.nvim_get_current_buf()
   vim.cmd("bdelete")
   api.nvim_set_current_win(side)
+  select_direct_row()
   key("<CR>")
   wait_for(function()
     return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)

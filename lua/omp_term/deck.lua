@@ -3,7 +3,7 @@ local api = vim.api
 local http = require("omp_term.http")
 local chat_buffer = require("omp_term.chat_buffer")
 local request, decode = http.request, http.decode
-local chats = {}
+local chats, transcripts = {}, {}
 local prefix = ("nvim-%d-%s-"):format(vim.fn.getpid(), vim.uv.hrtime())
 local serial = 0
 
@@ -292,6 +292,35 @@ local function submit(c)
   end, 30000)
 end
 
+local draft_cleanup_queued = false
+api.nvim_create_autocmd({ "TabEnter", "BufEnter", "BufWinLeave", "WinClosed" }, {
+  callback = function()
+    if draft_cleanup_queued or not next(transcripts) then
+      return
+    end
+    draft_cleanup_queued = true
+    vim.schedule(function()
+      draft_cleanup_queued = false
+      for _, c in pairs(transcripts) do
+        if c.draft and api.nvim_buf_is_valid(c.draft) then
+          local drafts = vim.fn.win_findbuf(c.draft)
+          if drafts[1] then
+            local transcript_tabs = {}
+            for _, win in ipairs(vim.fn.win_findbuf(c.buf)) do
+              transcript_tabs[api.nvim_win_get_tabpage(win)] = true
+            end
+            for _, win in ipairs(drafts) do
+              if not transcript_tabs[api.nvim_win_get_tabpage(win)] then
+                chat_buffer.hide_win(win)
+              end
+            end
+          end
+        end
+      end
+    end)
+  end,
+})
+
 local function open(url, id, session)
   local target = url .. "/api/direct/" .. vim.uri_encode(id, "rfc3986")
   local key = target .. "?sessionId=" .. session.id
@@ -308,6 +337,7 @@ local function open(url, id, session)
       reload_at = 0,
     }
     chats[key] = c
+    transcripts[c.buf] = c
     api.nvim_buf_set_lines(c.buf, 0, -1, false, { "", "" })
     status(c, "connecting…")
     local function command(buf, name, fn)
@@ -364,22 +394,6 @@ local function open(url, id, session)
         end
       end,
     })
-    api.nvim_create_autocmd("BufWinLeave", {
-      buffer = c.buf,
-      callback = function()
-        vim.schedule(function()
-          local win = c.prompt_win
-          if
-            win
-            and api.nvim_win_is_valid(win)
-            and api.nvim_win_get_buf(win) == c.draft
-            and #vim.fn.win_findbuf(c.buf) == 0
-          then
-            chat_buffer.hide_win(win)
-          end
-        end)
-      end,
-    })
     -- :bdelete unloads the nofile buffer (its lines are gone) without wiping it, so
     -- evict on unload too; bufhidden=hide never unloads it on its own.
     api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
@@ -387,6 +401,7 @@ local function open(url, id, session)
       once = true,
       callback = function()
         c.closed = true
+        transcripts[c.buf] = nil
         if chats[key] == c then
           chats[key] = nil
         end
@@ -401,11 +416,11 @@ local function open(url, id, session)
       end,
     })
   end
-  local wins = vim.fn.win_findbuf(c.buf)
-  if wins[1] then
-    api.nvim_set_current_win(wins[1])
+  local win = require("omp_term.console").win_of(c.buf)
+  if win then
+    api.nvim_set_current_win(win)
   else
-    vim.cmd(require("omp_term").config.opener)
+    require("omp_term").open_window()
     api.nvim_win_set_buf(0, c.buf)
     api.nvim_win_set_cursor(0, { api.nvim_buf_line_count(c.buf), 0 })
   end

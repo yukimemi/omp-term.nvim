@@ -64,6 +64,15 @@ function M.setup(opts)
   end
 end
 
+function M.open_window()
+  local sidebar = package.loaded["omp_term.sidebar"]
+  if sidebar then
+    sidebar.open_content(M.config.opener)
+  else
+    vim.cmd(M.config.opener)
+  end
+end
+
 ---@return string
 function M.exe()
   if M.config.exe then

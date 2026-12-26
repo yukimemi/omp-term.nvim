@@ -564,7 +564,7 @@ end
 
 reconcile = function(draw_view)
   for tab, view in pairs(views) do
-    if not valid(view) then
+    if not view.opening_content and not valid(view) then
       views[tab] = nil
     end
   end
@@ -675,8 +675,9 @@ api.nvim_create_autocmd({ "TabEnter", "WinClosed", "BufWinEnter", "BufWinLeave",
 })
 
 local function from_sidebar(view)
-  if api.nvim_win_is_valid(view.origin) and api.nvim_win_get_tabpage(view.origin) == view.tab then
-    api.nvim_set_current_win(view.origin)
+  local origin = view.origin
+  if api.nvim_win_is_valid(origin) and api.nvim_win_get_tabpage(origin) == view.tab then
+    api.nvim_set_current_win(origin)
     return
   end
   for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
@@ -684,6 +685,94 @@ local function from_sidebar(view)
       api.nvim_set_current_win(win)
       return
     end
+  end
+  api.nvim_set_current_win(view.win)
+end
+
+local function reset_window_options()
+  vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline<")
+end
+
+local function set_sidebar_window_options(win)
+  local opts = vim.wo[win]
+  opts.winfixwidth = true
+  opts.number = false
+  opts.relativenumber = false
+  opts.signcolumn = "no"
+  opts.wrap = false
+  opts.cursorline = true
+end
+
+local function no_split_room(err)
+  return tostring(err):find("E36:", 1, true) ~= nil
+end
+
+local function open_side_split(view)
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  local ok, win = pcall(api.nvim_open_win, buf, true, { split = "right", win = view.win })
+  if ok then
+    api.nvim_win_set_width(view.win, require("omp_term").config.sessions_width)
+  else
+    api.nvim_buf_delete(buf, { force = true })
+    if not no_split_room(win) then
+      error(win, 0)
+    end
+    -- A narrow editor may still have room for a new tab, even if it cannot split.
+    vim.cmd("tabnew")
+  end
+  reset_window_options()
+end
+
+local function restore_sidebar(side, saved)
+  if not api.nvim_buf_is_valid(side.buf) then
+    return
+  end
+  vim.bo[side.buf].bufhidden = saved.hidden
+  if api.nvim_win_is_valid(side.win) then
+    if api.nvim_win_get_buf(side.win) ~= side.buf then
+      -- Bypass winfixbuf without abandoning edits made by the opener.
+      api.nvim_win_call(side.win, function()
+        vim.cmd("hide buffer! " .. side.buf)
+      end)
+      set_sidebar_window_options(side.win)
+      api.nvim_win_set_cursor(side.win, saved.cursor)
+    end
+  elseif saved.hidden == "wipe" and #vim.fn.win_findbuf(side.buf) == 0 then
+    api.nvim_buf_delete(side.buf, { force = true })
+  end
+end
+
+function M.open_content(opener)
+  if not next(views) then
+    vim.cmd(opener)
+    return
+  end
+  -- An opener can switch tabs and reuse the destination window. Keep sidebar
+  -- buffers until it returns so even a compound opener runs to completion.
+  local guarded = {}
+  for _, side in pairs(views) do
+    if valid(side) and not side.opening_content then
+      guarded[side] = { hidden = vim.bo[side.buf].bufhidden, cursor = api.nvim_win_get_cursor(side.win) }
+      side.opening_content = true
+      vim.bo[side.buf].bufhidden = "hide"
+    end
+  end
+  local opened, err = pcall(vim.cmd, opener)
+  for side, saved in pairs(guarded) do
+    local restored, restore_err = pcall(restore_sidebar, side, saved)
+    side.opening_content = nil
+    if opened and not restored then
+      opened, err = false, restore_err
+    end
+  end
+
+  if not opened then
+    error(err, 0)
+  end
+  local dest = visible()
+  if dest and api.nvim_get_current_win() == dest.win then
+    open_side_split(dest)
   end
 end
 
@@ -803,7 +892,7 @@ function M.toggle()
     if #api.nvim_tabpage_list_wins(tab) == 1 then
       api.nvim_win_call(view.win, function()
         vim.cmd("enew")
-        vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline<")
+        reset_window_options()
       end)
     else
       api.nvim_win_close(view.win, false)
@@ -822,12 +911,7 @@ function M.toggle()
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].filetype = "omp-sessions"
   vim.bo[buf].modifiable = false
-  vim.wo[win].winfixwidth = true
-  vim.wo[win].number = false
-  vim.wo[win].relativenumber = false
-  vim.wo[win].signcolumn = "no"
-  vim.wo[win].wrap = false
-  vim.wo[win].cursorline = true
+  set_sidebar_window_options(win)
   view = { tab = tab, win = win, buf = buf, origin = origin, entries = {} }
   views[tab] = view
   local function map(key, callback, desc)
