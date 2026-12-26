@@ -79,8 +79,8 @@ external Collab hosts (such as those started by omp-deck), and saved sessions ow
 with the session title (or first prompt) and project name. Empty transcripts are omitted from History.
 Collab guests and their published original session share one Running entry when the replica identifies its parent;
 selecting it prefers an existing console. Opening a session uses the configured `opener` without replacing the sidebar.
-If the sidebar is the only split left, commands that reuse their window, such as `enew`, open the session in a split
-to the sidebar's right. If the configured split cannot fit, the session uses an available content split or a new tab.
+If the opener leaves focus on the sidebar (for example, `enew` when the sidebar is the only window), the session
+opens in a split to its right, or a new tab if that split cannot fit. Errors from the configured opener are reported.
 Explicit window commands still take effect: `tabnew` opens a tab and `only` closes other windows, including the sidebar.
 
 Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.

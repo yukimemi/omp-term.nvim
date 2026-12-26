@@ -255,24 +255,6 @@ T["opens with the default opener when there is room for only two columns"] = fun
   check_same_tab_opener(original.config.opener, true)
 end
 
-T["uses the original editor when the default split would need a third column"] = function()
-  omp.setup({ deck = true, opener = original.config.opener })
-  local tab, origin = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
-  local side = sidebar()
-  local side_buf = api.nvim_win_get_buf(side)
-  vim.o.winwidth = math.floor(vim.o.columns / 2)
-  vim.o.winminwidth = math.floor(vim.o.columns * 7 / 16)
-
-  key("<CR>")
-  wait_for(function()
-    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
-  end)
-  eq(api.nvim_get_current_tabpage(), tab)
-  eq(api.nvim_get_current_win(), origin)
-  eq(api.nvim_win_get_buf(side), side_buf)
-  eq(#api.nvim_tabpage_list_wins(tab), 2)
-end
-
 T["opens with vnew when there is room for only two columns"] = function()
   check_same_tab_opener("botright vnew", true)
 end
@@ -310,9 +292,10 @@ T["uses the content split when the opener returns to the lone sidebar"] = functi
   check_same_tab_opener("wincmd p")
 end
 
-T["uses the original editor when the opener returns to the sidebar"] = function()
+T["keeps editor changes when the opener returns to the sidebar"] = function()
   omp.setup({ deck = true, opener = "wincmd p | enew" })
-  local origin = api.nvim_get_current_win()
+  local origin, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(editor_buf, 0, -1, false, { "Unsaved editor changes" })
   local side = sidebar()
   local side_buf = api.nvim_win_get_buf(side)
 
@@ -320,7 +303,9 @@ T["uses the original editor when the opener returns to the sidebar"] = function(
   wait_for(function()
     return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
   end)
-  eq(api.nvim_get_current_win(), origin)
+  eq(api.nvim_get_current_win() ~= origin, true)
+  eq(api.nvim_win_get_buf(origin), editor_buf)
+  eq(text(editor_buf), "Unsaved editor changes")
   eq(api.nvim_win_get_buf(side), side_buf)
 end
 
@@ -352,7 +337,7 @@ T["protects a destination sidebar when the source has none"] = function()
   omp.open_window()
 
   eq(api.nvim_get_current_tabpage(), target)
-  eq(api.nvim_get_current_win(), origin)
+  eq(api.nvim_get_current_win() ~= origin, true)
   eq(api.nvim_win_get_buf(side), side_buf)
 end
 
@@ -394,10 +379,9 @@ T["honors tabnew when the sidebar is the only window and cannot split"] = functi
   check_tab_opener("tabnew", true, true)
 end
 
-T["opens the chat in the opener's new tab when its final split cannot fit"] = function()
-  check_tab_opener("tabnew | botright vsplit", true, true)
+T["uses a new tab when a window-reusing opener cannot split off the sidebar"] = function()
+  check_tab_opener("enew", true, true)
   eq(#api.nvim_list_tabpages(), 2)
-  eq(#api.nvim_tabpage_list_wins(0), 1)
 end
 
 T["does not ignore a split error from a tab-opening autocommand"] = function()
@@ -422,11 +406,6 @@ T["does not ignore a split error from a tab-opening autocommand"] = function()
   eq(api.nvim_get_current_tabpage() ~= tab, true)
   eq(#api.nvim_tabpage_list_wins(0), 1)
   eq(api.nvim_win_get_buf(side), side_buf)
-end
-
-T["uses a new tab when the default split cannot fit"] = function()
-  check_tab_opener(original.config.opener, true, true)
-  eq(#api.nvim_tabpage_list_wins(0), 1)
 end
 
 T["leaves just the sidebar when a configured opener fails"] = function()

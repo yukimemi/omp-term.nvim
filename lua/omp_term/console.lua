@@ -351,23 +351,20 @@ local function ensure_autocmds()
   })
 end
 
-local function select_window()
+local function open_window(buf)
   local owner = consoles[vim.api.nvim_get_current_buf()] or consoles[vim.b.omp_console]
   local owner_win = owner and M.win_of(owner.buf)
   if owner_win then
     vim.api.nvim_set_current_win(owner_win)
   end
   require("omp_term").open_window()
-  return vim.api.nvim_get_current_win(), owner
-end
-
-local function open_window(buf)
-  local win, owner = select_window()
+  local win = vim.api.nvim_get_current_win()
+  buf = buf or vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(win, buf)
   if owner then
     close_orphan_prompt(owner)
   end
-  return win
+  return win, buf
 end
 
 ---@param c OmpConsole
@@ -450,26 +447,13 @@ local function register(c)
   vim.cmd("startinsert")
 end
 
-local discard_buffer = { unload = "bunload", delete = "bdelete", wipe = "bwipeout" }
-
 ---@param o { cwd: string, cmd: string[], env: table<string, string>?, terminal_id: string? }
 ---@return OmpConsole?
 local function start(o)
   ensure_autocmds()
-  local existing = vim.api.nvim_list_wins()
-  local win, owner = select_window()
-  local reused = vim.tbl_contains(existing, win)
-  local previous = vim.api.nvim_win_get_buf(win)
-  local hidden = reused and vim.bo[previous].bufhidden
-  local discard = hidden and discard_buffer[hidden]
-  local buf = vim.api.nvim_create_buf(true, false)
+  local win, buf = open_window()
   local started_sec, started_usec = vim.uv.gettimeofday()
   local ok, job = pcall(function()
-    if discard then
-      -- Defer disposal so a reused pane can recover its buffer if the job fails.
-      vim.bo[previous].bufhidden = "hide"
-    end
-    vim.api.nvim_win_set_buf(win, buf)
     local id
     vim.api.nvim_buf_call(buf, function()
       id = vim.fn.jobstart(o.cmd, {
@@ -485,25 +469,11 @@ local function start(o)
     end)
     return id
   end)
-  local started = ok and job > 0
-  if discard and vim.api.nvim_buf_is_valid(previous) then
-    vim.bo[previous].bufhidden = hidden
-    if started and #vim.fn.win_findbuf(previous) == 0 then
-      vim.cmd[discard]({ args = { tostring(previous) }, bang = true })
-    end
-  end
-  if not started then
-    if reused then
-      pcall(vim.api.nvim_win_set_buf, win, previous)
-    else
-      pcall(vim.api.nvim_win_close, win, true)
-    end
+  if not ok or job <= 0 then
+    pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     vim.notify("omp: failed to start `" .. table.concat(o.cmd, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
     return nil
-  end
-  if owner then
-    close_orphan_prompt(owner)
   end
   local c = {
     buf = buf,

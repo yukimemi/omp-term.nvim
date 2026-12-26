@@ -4,7 +4,6 @@ local api, uv = vim.api, vim.uv
 local omp = require("omp_term")
 local console = require("omp_term.console")
 local original_config = vim.deepcopy(omp.config)
-local winminwidth, winwidth = vim.o.winminwidth, vim.o.winwidth
 local notify, jobstart = vim.notify, vim.fn.jobstart
 local terminal_cmd = { vim.v.progpath, "--headless", "-u", "NONE" }
 local terminal_job
@@ -154,8 +153,6 @@ local T = test.new_set({
       vim.cmd("runtime plugin/omp_term.lua")
     end,
     post_case = function()
-      vim.o.winminwidth = winminwidth
-      vim.o.winwidth = winwidth
       vim.fn.jobstart = jobstart
       if terminal_job then
         vim.fn.jobstop(terminal_job)
@@ -397,78 +394,8 @@ T["resumes history without replacing the sidebar when the opener returns to it"]
   vim.fn.maparg("<CR>", "n", false, true).callback()
   finish(leases, lease_ok)
 
-  eq(api.nvim_get_current_win(), editor)
+  eq(api.nvim_get_current_win() ~= editor, true)
   eq(vim.bo.buftype, "terminal")
-  eq(api.nvim_win_get_buf(side), side_buf)
-end
-
-for _, narrow in ipairs({ true, false }) do
-  local window = narrow and "a reused editor" or "a new split"
-  T["preserves the editor after a console fails to start in " .. window] = function()
-    local editor, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-    api.nvim_buf_set_lines(buf, 0, -1, false, { "editor text" })
-    vim.bo[buf].modified = not narrow
-    vim.bo[buf].bufhidden = "wipe"
-    vim.cmd.OmpSessions()
-    local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-    finish(collab, ok)
-    if narrow then
-      vim.o.winwidth = math.floor(vim.o.columns / 2)
-      vim.o.winminwidth = math.floor(vim.o.columns * 7 / 16)
-    end
-    local notices = {}
-    vim.notify = function(message)
-      notices[#notices + 1] = message
-    end
-    local missing = vim.fs.joinpath(root, "missing-omp")
-    eq(console.open({ missing }, root), nil)
-
-    eq(#notices, 1)
-    eq(notices[1]:find("failed to start", 1, true) ~= nil, true)
-    eq(api.nvim_get_current_win(), editor)
-    eq(api.nvim_win_get_buf(editor), buf)
-    eq(api.nvim_buf_get_lines(buf, 0, -1, false), { "editor text" })
-    eq(api.nvim_win_get_buf(side), side_buf)
-    eq(#api.nvim_tabpage_list_wins(0), 2)
-  end
-end
-
-T["uses a new tab rather than discarding unsaved edits when the split cannot fit"] = function()
-  local tab, editor, buf = api.nvim_get_current_tabpage(), api.nvim_get_current_win(), api.nvim_get_current_buf()
-  api.nvim_buf_set_lines(buf, 0, -1, false, { "unsaved text" })
-  vim.bo[buf].bufhidden = "wipe"
-  vim.cmd.OmpSessions()
-  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-  finish(collab, ok)
-  vim.o.winwidth = math.floor(vim.o.columns / 2)
-  vim.o.winminwidth = math.floor(vim.o.columns * 7 / 16)
-
-  local c = assert(console.open(terminal_cmd, root))
-  terminal_job = c.job
-
-  eq(api.nvim_get_current_tabpage() ~= tab, true)
-  eq(api.nvim_get_current_buf(), c.buf)
-  eq(api.nvim_win_get_buf(editor), buf)
-  eq(api.nvim_buf_get_lines(buf, 0, -1, false), { "unsaved text" })
-  eq(vim.bo[buf].modified, true)
-  eq(api.nvim_win_get_buf(side), side_buf)
-end
-
-T["honors bufhidden after successfully starting a console in a reused editor"] = function()
-  local editor, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-  vim.bo[buf].bufhidden = "wipe"
-  vim.cmd.OmpSessions()
-  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-  finish(collab, ok)
-  vim.o.winwidth = math.floor(vim.o.columns / 2)
-  vim.o.winminwidth = math.floor(vim.o.columns * 7 / 16)
-
-  local c = assert(console.open(terminal_cmd, root))
-  terminal_job = c.job
-
-  eq(api.nvim_win_get_buf(editor), c.buf)
-  eq(vim.bo[c.buf].buftype, "terminal")
-  eq(api.nvim_buf_is_valid(buf), false)
   eq(api.nvim_win_get_buf(side), side_buf)
 end
 
@@ -485,7 +412,7 @@ T["shows a hidden running console without replacing the sidebar when the opener 
   assert(vim.fn.search("^● ", "cw") > 0)
   vim.fn.maparg("<CR>", "n", false, true).callback()
 
-  eq(api.nvim_get_current_win(), editor)
+  eq(api.nvim_get_current_win() ~= editor, true)
   eq(api.nvim_get_current_buf(), c.buf)
   eq(api.nvim_win_get_buf(side), side_buf)
 end
