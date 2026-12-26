@@ -4,6 +4,7 @@ local test = require("mini.test")
 local eq = test.expect.equality
 local original = { config = omp.config, system = vim.system, notify = vim.notify, home = uv.os_homedir }
 local winminwidth, winwidth = vim.o.winminwidth, vim.o.winwidth
+local hidden = vim.o.hidden
 local session = { id = "omp-session", name = "Direct conversation" }
 local selections =
   { { id = "direct-other", sessionId = "omp-session-other" }, { id = "direct-target", sessionId = session.id } }
@@ -148,6 +149,7 @@ local T = test.new_set({
     post_case = function()
       vim.o.winminwidth = winminwidth
       vim.o.winwidth = winwidth
+      vim.o.hidden = hidden
       vim.cmd("silent! tabonly! | silent! only! | enew!")
       for _, buf in ipairs(api.nvim_list_bufs()) do
         if api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype:match("^omp%-deck") then
@@ -292,10 +294,9 @@ T["uses the content split when the opener returns to the lone sidebar"] = functi
   check_same_tab_opener("wincmd p")
 end
 
-T["keeps editor changes when the opener returns to the sidebar"] = function()
+T["keeps the editor pane when the opener returns to the sidebar"] = function()
   omp.setup({ deck = true, opener = "wincmd p | enew" })
   local origin, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-  api.nvim_buf_set_lines(editor_buf, 0, -1, false, { "Unsaved editor changes" })
   local side = sidebar()
   local side_buf = api.nvim_win_get_buf(side)
 
@@ -305,8 +306,28 @@ T["keeps editor changes when the opener returns to the sidebar"] = function()
   end)
   eq(api.nvim_get_current_win() ~= origin, true)
   eq(api.nvim_win_get_buf(origin), editor_buf)
+  eq(api.nvim_win_get_buf(side), side_buf)
+end
+
+T["does not discard unsaved editor changes when opening a Direct row with enew!"] = function()
+  omp.setup({ deck = true, opener = "enew!" })
+  vim.o.hidden = false
+  local origin, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(editor_buf, 0, -1, false, { "Unsaved editor changes" })
+  local side = sidebar()
+  local side_buf = api.nvim_win_get_buf(side)
+  local tab = api.nvim_get_current_tabpage()
+
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  eq(api.nvim_get_current_tabpage(), tab)
+  eq(api.nvim_win_get_buf(origin), editor_buf)
+  eq(vim.bo[editor_buf].modified, true)
   eq(text(editor_buf), "Unsaved editor changes")
   eq(api.nvim_win_get_buf(side), side_buf)
+  api.nvim_buf_delete(editor_buf, { force = true })
 end
 
 T["does not reopen a sidebar explicitly closed by the opener"] = function()
