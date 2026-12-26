@@ -677,16 +677,11 @@ api.nvim_create_autocmd({ "TabEnter", "WinClosed", "BufWinEnter", "BufWinLeave",
 local function from_sidebar(view)
   local origin = view.origin
   if api.nvim_win_is_valid(origin) and api.nvim_win_get_tabpage(origin) == view.tab then
-    -- A configured opener such as enew! can discard the current buffer.
-    api.nvim_set_current_win(vim.bo[api.nvim_win_get_buf(origin)].modified and view.win or origin)
+    api.nvim_set_current_win(origin)
     return
   end
   for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
-    if
-      win ~= view.win
-      and api.nvim_win_get_config(win).relative == ""
-      and not vim.bo[api.nvim_win_get_buf(win)].modified
-    then
+    if win ~= view.win and api.nvim_win_get_config(win).relative == "" then
       api.nvim_set_current_win(win)
       return
     end

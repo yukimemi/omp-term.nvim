@@ -294,9 +294,10 @@ T["uses the content split when the opener returns to the lone sidebar"] = functi
   check_same_tab_opener("wincmd p")
 end
 
-T["keeps the editor pane when the opener returns to the sidebar"] = function()
+T["keeps the relative opener context when the original editor is modified"] = function()
   omp.setup({ deck = true, opener = "wincmd p | enew" })
   local origin, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(editor_buf, 0, -1, false, { "Unsaved editor changes" })
   local side = sidebar()
   local side_buf = api.nvim_win_get_buf(side)
 
@@ -306,28 +307,26 @@ T["keeps the editor pane when the opener returns to the sidebar"] = function()
   end)
   eq(api.nvim_get_current_win() ~= origin, true)
   eq(api.nvim_win_get_buf(origin), editor_buf)
+  eq(text(editor_buf), "Unsaved editor changes")
   eq(api.nvim_win_get_buf(side), side_buf)
 end
 
-T["does not discard unsaved editor changes when opening a Direct row with enew!"] = function()
-  omp.setup({ deck = true, opener = "enew!" })
+T["reports an unforced enew error without losing the unsaved editor or sidebar"] = function()
+  omp.setup({ opener = "enew" })
   vim.o.hidden = false
   local origin, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   api.nvim_buf_set_lines(editor_buf, 0, -1, false, { "Unsaved editor changes" })
-  local side = sidebar()
-  local side_buf = api.nvim_win_get_buf(side)
-  local tab = api.nvim_get_current_tabpage()
+  vim.cmd.OmpSessions()
+  local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  api.nvim_set_current_win(origin)
 
-  key("<CR>")
-  wait_for(function()
-    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
-  end)
-  eq(api.nvim_get_current_tabpage(), tab)
+  local ok, err = pcall(omp.open_window)
+
+  eq(ok, false)
+  eq(tostring(err):find("E37:", 1, true) ~= nil, true)
   eq(api.nvim_win_get_buf(origin), editor_buf)
-  eq(vim.bo[editor_buf].modified, true)
   eq(text(editor_buf), "Unsaved editor changes")
   eq(api.nvim_win_get_buf(side), side_buf)
-  api.nvim_buf_delete(editor_buf, { force = true })
 end
 
 T["does not reopen a sidebar explicitly closed by the opener"] = function()
@@ -487,6 +486,12 @@ T["reuses the current tab with enew and hides only the draft whose transcript cl
   local first_draft = api.nvim_get_current_win()
   local draft_buf = api.nvim_get_current_buf()
   api.nvim_buf_set_lines(draft_buf, 0, -1, false, { "Preserved across tabs" })
+  vim.cmd("tab split")
+  wait_for(function()
+    return api.nvim_get_current_buf() ~= draft_buf
+  end)
+  eq(api.nvim_win_get_buf(first_draft), draft_buf)
+  vim.cmd.tabclose()
 
   vim.cmd.tabnew()
   local tab = api.nvim_get_current_tabpage()

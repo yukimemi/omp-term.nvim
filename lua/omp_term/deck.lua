@@ -293,7 +293,7 @@ local function submit(c)
 end
 
 local draft_cleanup_queued = false
-api.nvim_create_autocmd({ "BufEnter", "BufWinLeave", "WinClosed" }, {
+api.nvim_create_autocmd({ "TabEnter", "BufEnter", "BufWinLeave", "WinClosed" }, {
   callback = function()
     if draft_cleanup_queued or not next(transcripts) then
       return

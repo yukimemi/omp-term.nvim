@@ -5,7 +5,6 @@ local omp = require("omp_term")
 local console = require("omp_term.console")
 local original_config = vim.deepcopy(omp.config)
 local notify, jobstart = vim.notify, vim.fn.jobstart
-local hidden = vim.o.hidden
 local terminal_cmd = { vim.v.progpath, "--headless", "-u", "NONE" }
 local terminal_job
 local agent_dir = vim.env.PI_CODING_AGENT_DIR
@@ -155,7 +154,6 @@ local T = test.new_set({
     end,
     post_case = function()
       vim.fn.jobstart = jobstart
-      vim.o.hidden = hidden
       if terminal_job then
         vim.fn.jobstop(terminal_job)
         vim.fn.jobwait({ terminal_job }, 1000)
@@ -375,53 +373,6 @@ T["cancels ownership batches on focus loss without replacing cached history"] = 
   eq(#leases, 1)
   finish(leases, lease_ok)
   eq(sidebar_text():find("New history", 1, true) ~= nil, true)
-end
-
-for _, action in ipairs({ "Omp", "n", "History", "n from a floating origin" }) do
-  T["opens with " .. action .. " without discarding unsaved editor changes"] = function()
-    omp.setup({ opener = "enew!" })
-    vim.o.hidden = false
-    local editor, editor_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-    api.nvim_buf_set_lines(editor_buf, 0, -1, false, { "Unsaved editor changes" })
-    local float
-    if action == "n from a floating origin" then
-      float = api.nvim_open_win(
-        api.nvim_create_buf(false, true),
-        true,
-        { relative = "editor", row = 1, col = 1, width = 20, height = 2 }
-      )
-    elseif action == "History" then
-      transcript("saved", "Saved history")
-    end
-    vim.fn.jobstart = function(_, opts)
-      terminal_job = jobstart(terminal_cmd, opts)
-      return terminal_job
-    end
-    vim.cmd.OmpSessions()
-    local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-    finish(collab, ok)
-
-    if action == "Omp" then
-      vim.cmd.Omp()
-    elseif action == "History" then
-      finish(leases, lease_ok)
-      assert(vim.fn.search("^○ Saved history$", "cw") > 0)
-      vim.fn.maparg("<CR>", "n", false, true).callback()
-      finish(leases, lease_ok)
-    else
-      vim.fn.maparg("n", "n", false, true).callback()
-    end
-
-    eq(vim.bo.buftype, "terminal")
-    if float then
-      eq(api.nvim_get_current_win(), float)
-    end
-    eq(api.nvim_win_get_buf(side), side_buf)
-    eq(api.nvim_win_get_buf(editor), editor_buf)
-    eq(vim.bo[editor_buf].modified, true)
-    eq(api.nvim_buf_get_lines(editor_buf, 0, -1, false), { "Unsaved editor changes" })
-    api.nvim_buf_delete(editor_buf, { force = true })
-  end
 end
 
 T["resumes history without replacing the sidebar when the opener returns to it"] = function()

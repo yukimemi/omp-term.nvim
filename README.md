@@ -81,7 +81,8 @@ Collab guests and their published original session share one Running entry when 
 selecting it prefers an existing console. Opening a session uses the configured `opener` without replacing the sidebar.
 If the opener leaves focus on the sidebar (for example, `enew` when the sidebar is the only window), the session
 opens in a split to its right, or a new tab if that split cannot fit. Errors from the configured opener are reported.
-Explicit window commands still take effect: `tabnew` opens a tab and `only` closes other windows, including the sidebar.
+The opener runs from the original window when available, including floats, and retains normal Ex behavior:
+`tabnew` opens a tab, `only` closes other windows, and a command such as `enew!` can discard unsaved edits.
 
 Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.
 The sidebar polls `omp collab list --json` asynchronously while visible in the current tab and Neovim has focus,
