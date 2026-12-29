@@ -809,6 +809,24 @@ local function open_external(view, entry)
   end)
 end
 
+local function open_browser(view)
+  local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+  local function active()
+    if visible() ~= view or api.nvim_get_current_win() ~= view.win then
+      return false
+    end
+    local selected = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+    return selected and selected.key == entry.key
+  end
+  if entry and entry.magi_chat and view.magi then
+    require("omp_term.magi_chat").open_browser(view.magi.scope, entry.magi_chat.id, active)
+  elseif entry and entry.external then
+    require("omp_term.deck").open_browser(entry.session, active)
+  else
+    vim.notify("omp: this row has no chat to open in the browser", vim.log.levels.WARN)
+  end
+end
+
 local function open_row(view)
   local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
   if not entry then
@@ -920,6 +938,9 @@ function M.toggle()
   map("<CR>", function()
     open_row(view)
   end, "open session")
+  require("omp_term.chat_buffer").bind_browser(buf, function()
+    open_browser(view)
+  end)
   map("n", function()
     from_sidebar(view)
     require("omp_term").open({}, true)

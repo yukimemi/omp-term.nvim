@@ -2,8 +2,13 @@ local api = vim.api
 local omp = require("omp_term")
 local test = require("mini.test")
 local eq = test.expect.equality
-local original =
-  { config = omp.config, system = vim.system, notify = vim.notify, host = package.loaded["omp_term.host"] }
+local original = {
+  config = omp.config,
+  system = vim.system,
+  notify = vim.notify,
+  host = package.loaded["omp_term.host"],
+  open = vim.ui.open,
+}
 local base = "https://magi.invalid/reverse-proxy"
 local id = "task-20261220-010203-deadbeef"
 local path = "/api/talks/" .. id
@@ -163,6 +168,7 @@ local T = test.new_set({
         end
       end
       omp.config, vim.system, vim.notify = original.config, original.system, original.notify
+      vim.ui.open = original.open
       package.loaded["omp_term.host"] = original.host
       vim.fn.delete(root, "rf")
     end,
@@ -206,6 +212,39 @@ T["lists Magi status and loads older chats with the advertised cursor"] = functi
   end)
   eq(has(side, "project · Closed"), true)
   eq(has(side, "Older Magi chats"), false)
+end
+
+T["opens the selected Magi conversation in the browser from the sidebar and transcript"] = function()
+  omp.setup({ magi_url = base .. "/" })
+  local opened = {}
+  vim.ui.open = function(url)
+    opened[#opened + 1] = url
+  end
+  local side = sidebar()
+  local data = page()
+  data.rows[1].id = "talk #/日本"
+  respond(request("/api/talks/page"), 200, data)
+  wait_for(function()
+    return has(side, "Web conversation")
+  end)
+  for i, line in ipairs(lines()) do
+    if line:find("Web conversation", 1, true) then
+      api.nvim_win_set_cursor(0, { i, 0 })
+      break
+    end
+  end
+  local encoded = "talk%20%23%2f%e6%97%a5%e6%9c%ac"
+  local url = base .. "/#/chat/" .. encoded
+  key("gx")
+  eq(opened, { url })
+  eq(api.nvim_get_current_buf(), side)
+  key("<CR>")
+  eq(vim.bo.filetype, "omp-magi")
+  local talk = core(false)
+  talk.id = data.rows[1].id
+  respond(request("/api/talks/" .. encoded .. "/core"), 200, talk)
+  vim.cmd.OmpChatBrowser()
+  eq(opened, { url, url })
 end
 
 T["updates the highlighted Magi status even when the row text stays the same"] = function()

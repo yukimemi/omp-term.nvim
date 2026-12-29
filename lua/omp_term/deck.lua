@@ -418,7 +418,7 @@ api.nvim_create_autocmd({ "TabEnter", "BufEnter", "BufWinLeave", "WinClosed" }, 
 })
 
 local function open(url, id, session)
-  local target = url .. "/api/direct/" .. vim.uri_encode(id, "rfc3986")
+  local target = url .. "/api/direct/" .. vim.uri_encode(id, "rfc2396")
   local key = target .. "?sessionId=" .. session.id
   local c = chats[key]
   if not c or c.ended then
@@ -479,6 +479,11 @@ local function open(url, id, session)
     c.ensure_draft()
     command(c.buf, "OmpDeckPrompt", prompt)
     command(c.buf, "OmpDeckAbort", abort)
+    chat_buffer.bind_transcript_browser(c.buf, function()
+      M.open_browser(session, function()
+        return api.nvim_get_current_buf() == c.buf
+      end)
+    end)
     if require("omp_term").config.keymaps then
       vim.keymap.set("n", "<CR>", prompt, { buffer = c.buf })
       vim.keymap.set("n", "<C-c>", abort, { buffer = c.buf })
@@ -558,13 +563,11 @@ local function lookup(url, session, done)
     if not match then
       return done()
     end
-    done(function()
-      open(url, match, session)
-    end)
+    done({ url = url, id = match, pinned = data.pinnedPage == true })
   end)
 end
 
-function M.attach(url, session, done)
+local function resolve(url, session, done)
   if url then
     return lookup(url, session, done)
   end
@@ -607,6 +610,44 @@ function M.attach(url, session, done)
       end
     end)
   end
+end
+
+function M.attach(url, session, done)
+  return resolve(url, session, function(target, err)
+    if not target then
+      return done(nil, err)
+    end
+    done(function()
+      open(target.url, target.id, session)
+    end)
+  end)
+end
+
+function M.open_browser(session, active)
+  local omp = require("omp_term")
+  local url = omp.config.deck_url
+  if not omp.config.deck and not url then
+    return notify("Direct chat is disabled")
+  end
+  resolve(url, session, function(target, err)
+    if not active() or omp.config.deck_url ~= url or not (omp.config.deck or url) then
+      return
+    end
+    if not target then
+      return notify(err or "no Direct chat matches this session")
+    end
+    -- An older deck ignores the session ID and follows the process to whatever conversation it opens next.
+    if not target.pinned then
+      return notify("update omp-deck to open this chat in the browser")
+    end
+    chat_buffer.open_browser(
+      target.url
+        .. "/direct/"
+        .. vim.uri_encode(target.id, "rfc2396")
+        .. "?sessionId="
+        .. vim.uri_encode(session.id, "rfc2396")
+    )
+  end)
 end
 
 return M
