@@ -482,12 +482,27 @@ api.nvim_create_autocmd("TabLeave", {
   end,
 })
 
+function M.open_browser(scope, id, active)
+  if not scope or client.scope(omp.config) ~= scope then
+    return notify("Magi configuration changed")
+  end
+  client.resolve(scope, function(endpoint, err)
+    if not active() or client.scope(omp.config) ~= scope then
+      return
+    end
+    if not endpoint or not client.current(endpoint) then
+      return notify(err or "Magi web listener changed")
+    end
+    chat.open_browser(endpoint.url .. "/#/chat/" .. vim.uri_encode(id, "rfc2396"))
+  end)
+end
+
 local function new_chat(scope, row, scoped)
   local c = {
     buf = chat.scratch("omp-magi"),
     scope = scope,
     id = row.id,
-    path = "/api/talks/" .. vim.uri_encode(row.id, "rfc3986"),
+    path = "/api/talks/" .. vim.uri_encode(row.id, "rfc2396"),
     title = one_line(row.title),
     history = empty,
     tail = empty,
@@ -521,6 +536,11 @@ local function new_chat(scope, row, scoped)
     chat.show_prompt(c)
   end
   api.nvim_buf_create_user_command(c.buf, "OmpMagiPrompt", prompt, {})
+  chat.bind_browser(c.buf, function()
+    M.open_browser(c.scope, c.id, function()
+      return api.nvim_get_current_buf() == c.buf
+    end)
+  end)
   if omp.config.keymaps then
     vim.keymap.set("n", "<CR>", prompt, { buffer = c.buf })
     vim.keymap.set("n", "q", hide, { buffer = c.buf })

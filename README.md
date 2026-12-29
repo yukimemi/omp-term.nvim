@@ -97,6 +97,7 @@ transcript yet cannot be discovered this way.
 | Key | Action |
 | --- | --- |
 | `<CR>` | Focus a console, join a Collab host, open a Magi or deck Direct chat, or resume a saved session |
+| `gx` | Open the selected Magi or deck Direct conversation in the default browser |
 | `n` | Start a new console |
 | `r` | Refresh the list |
 | `q` | Close the sidebar without stopping any console |
@@ -123,6 +124,9 @@ in Insert mode. Press `<C-s>` to send to the same conversation you see in Magi w
 buffer without losing its draft, or `:OmpMagiPrompt` and `:OmpMagiSend` when keymaps are disabled. A busy chat can queue
 another message; if it has a paused queue, resume or clear it from Magi web before sending. If delivery is uncertain,
 check the conversation before retrying: the draft is kept and never resent automatically.
+
+Press `gx` on a Magi row or in its transcript to open that conversation in Magi Web. Use `:OmpChatBrowser` without
+keymaps.
 
 ## Prompt buffer
 
@@ -214,6 +218,11 @@ Insert mode, then press `<C-s>` to send, or Esc then Enter. While omp is busy, t
 Use `<C-c>` in the chat to interrupt, or `q` to close a view without stopping omp. Without keymaps, use
 `:OmpDeckPrompt`, `:OmpDeckSend`, or `:OmpDeckAbort` in the corresponding buffer. Use the deck's browser chat
 for images, model picking and interactive dialogs.
+
+Press `gx` on its `external` row or in the Direct chat buffer to open the same conversation in the default browser,
+or use `:OmpChatBrowser` without keymaps. The page stays on that conversation: once the Direct process switches to
+another one, it stops instead of following. If no unique Direct chat matches, or the deck is too old to support such
+links, no browser opens.
 
 ## Configuration
 

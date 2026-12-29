@@ -2,9 +2,11 @@ local api, uv = vim.api, vim.uv
 local omp = require("omp_term")
 local test = require("mini.test")
 local eq = test.expect.equality
-local original = { config = omp.config, system = vim.system, notify = vim.notify, home = uv.os_homedir }
+local original =
+  { config = omp.config, system = vim.system, notify = vim.notify, home = uv.os_homedir, open = vim.ui.open }
 local winminwidth, winwidth = vim.o.winminwidth, vim.o.winwidth
 local hidden, state_home = vim.o.hidden, vim.env.XDG_STATE_HOME
+local pinned_page = true
 local session = { id = "omp-session", name = "Direct conversation" }
 local selections =
   { { id = "direct-other", sessionId = "omp-session-other" }, { id = "direct-target", sessionId = session.id } }
@@ -18,7 +20,7 @@ end
 local function http(method, path, body)
   requests[#requests + 1] = { method, path }
   if method == "GET" and path == "/api/direct" then
-    return 200, vim.json.encode({ version = 1, sessions = selections })
+    return 200, vim.json.encode({ version = 1, pinnedPage = pinned_page, sessions = selections })
   end
   if switched or not path:find("sessionId=" .. session.id, 1, true) then
     return 404, "no such conversation"
@@ -199,6 +201,7 @@ local T = test.new_set({
         end
       end
       omp.config, vim.system, vim.notify = original.config, original.system, original.notify
+      vim.ui.open = original.open
       uv.os_homedir = original.home
       vim.fn.delete(root, "rf")
     end,
@@ -776,6 +779,80 @@ T["rebuilds state from replay and survives deleting the chat or draft buffer"] =
     return text(0) == ""
   end)
   eq(commands[#commands].message, "After wipe")
+end
+
+T["rechecks the exact Direct session before opening it in a browser"] = function()
+  omp.setup({ deck = true })
+  local opened = {}
+  vim.ui.open = function(target)
+    opened[#opened + 1] = target
+  end
+  local side = sidebar()
+  key("gx")
+  wait_for(function()
+    return #opened == 1
+  end)
+  eq(opened[1], url .. "/direct/direct-target?sessionId=" .. session.id)
+  eq(api.nvim_get_current_win(), side)
+  eq(requests, { { "GET", "/api/direct" } })
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("Earlier answer", 1, true)
+  end)
+  local chat = api.nvim_get_current_buf()
+  local target = selections[2]
+  local ok, err = pcall(function()
+    selections[2] = { id = "new #/direct", sessionId = session.id }
+    vim.cmd.OmpChatBrowser()
+    wait_for(function()
+      return #opened == 2
+    end)
+    eq(opened[2], url .. "/direct/new%20%23%2fdirect?sessionId=" .. session.id)
+    eq(api.nvim_get_current_buf(), chat)
+    pinned_page = nil
+    key("gx")
+    wait_for(function()
+      return (notices[#notices] or ""):find("update omp-deck", 1, true)
+    end)
+    eq(#opened, 2)
+    pinned_page = true
+    selections[3] = { id = "duplicate", sessionId = session.id }
+    key("gx")
+    wait_for(function()
+      return (notices[#notices] or ""):find("multiple Direct processes", 1, true)
+    end)
+    eq(#opened, 2)
+  end)
+  selections[2], selections[3], pinned_page = target, nil, true
+  assert(ok, err)
+end
+
+T["reports a browser launcher that fails and leaves a running one alone"] = function()
+  local open_browser = require("omp_term.chat_buffer").open_browser
+  local running, code = true, 1
+  vim.ui.open = function()
+    return {
+      is_closing = function()
+        return not running
+      end,
+      wait = function()
+        assert(not running, "a running launcher was killed")
+        return { code = code }
+      end,
+    }
+  end
+  open_browser("http://one.invalid")
+  vim.wait(1200)
+  eq(notices, {})
+  running = false
+  open_browser("http://two.invalid")
+  wait_for(function()
+    return (notices[#notices] or ""):find("http://two.invalid", 1, true)
+  end)
+  code = 0
+  open_browser("http://three.invalid")
+  vim.wait(1200)
+  eq(#notices, 1)
 end
 
 T["keeps the sidebar open without resuming when disabled, ambiguous, or unreachable"] = function()

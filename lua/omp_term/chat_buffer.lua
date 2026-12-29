@@ -9,6 +9,28 @@ function M.scratch(filetype)
   return buf
 end
 
+function M.open_browser(url)
+  local launcher, err = vim.ui.open(url)
+  if err then
+    return vim.notify("omp: " .. err, vim.log.levels.WARN)
+  end
+  if launcher then
+    -- wait() kills a launcher that is still running, and that can be the browser itself.
+    vim.defer_fn(function()
+      if launcher:is_closing() and launcher:wait().code ~= 0 then
+        vim.notify("omp: could not open the browser: " .. url, vim.log.levels.WARN)
+      end
+    end, 1000)
+  end
+end
+
+function M.bind_browser(buf, open)
+  api.nvim_buf_create_user_command(buf, "OmpChatBrowser", open, {})
+  if require("omp_term").config.keymaps then
+    vim.keymap.set("n", "gx", open, { buffer = buf, desc = "omp: open chat in browser" })
+  end
+end
+
 function M.hide_win(win)
   for _, other in ipairs(api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win))) do
     if other ~= win and api.nvim_win_get_config(other).relative == "" then
