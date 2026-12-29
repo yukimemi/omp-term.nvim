@@ -536,7 +536,7 @@ local function new_chat(scope, row, scoped)
     chat.show_prompt(c)
   end
   api.nvim_buf_create_user_command(c.buf, "OmpMagiPrompt", prompt, {})
-  chat.bind_browser(c.buf, function()
+  chat.bind_transcript_browser(c.buf, function()
     M.open_browser(c.scope, c.id, function()
       return api.nvim_get_current_buf() == c.buf
     end)

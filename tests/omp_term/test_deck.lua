@@ -120,15 +120,20 @@ local function key(keys)
 end
 
 local function select_direct_row()
+  -- The sidebar still lists the previous case's session, under the same name, until it scans this root. Selecting that
+  -- row loses the cursor when the scan replaces it.
+  local project = "· " .. vim.fs.basename(root)
+  key("r")
   wait_for(function()
-    return text(0):find("● " .. session.name, 1, true)
-  end)
-  for line, value in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
-    if value == "● " .. session.name then
-      api.nvim_win_set_cursor(0, { line, 0 })
-      return api.nvim_get_current_win()
+    local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+    for line, value in ipairs(lines) do
+      if value == "● " .. session.name and vim.endswith(lines[line + 1], project) then
+        api.nvim_win_set_cursor(0, { line, 0 })
+        return true
+      end
     end
-  end
+  end)
+  return api.nvim_get_current_win()
 end
 
 local function sidebar()
@@ -827,11 +832,35 @@ T["rechecks the exact Direct session before opening it in a browser"] = function
   assert(ok, err)
 end
 
+T["opens a transcript link under the cursor instead of the conversation"] = function()
+  messages[2].content = "See [the PR](https://example.invalid/pull/1?a=b) for details"
+  omp.setup({ deck = true })
+  local opened = {}
+  vim.ui.open = function(target)
+    opened[#opened + 1] = target
+  end
+  sidebar()
+  key("<CR>")
+  wait_for(function()
+    return vim.bo.filetype == "omp-deck" and text(0):find("the PR", 1, true)
+  end)
+  vim.fn.search("example")
+  key("gx")
+  eq(opened, { "https://example.invalid/pull/1?a=b" })
+  vim.fn.search("details")
+  key("gx")
+  wait_for(function()
+    return #opened == 2
+  end)
+  eq(opened[2], url .. "/direct/direct-target?sessionId=" .. session.id)
+end
+
 T["reports a browser launcher that fails and leaves a running one alone"] = function()
   local open_browser = require("omp_term.chat_buffer").open_browser
   local running, code = true, 1
   vim.ui.open = function()
     return {
+      cmd = { "open" },
       is_closing = function()
         return not running
       end,

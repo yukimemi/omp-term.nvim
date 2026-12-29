@@ -125,8 +125,8 @@ buffer without losing its draft, or `:OmpMagiPrompt` and `:OmpMagiSend` when key
 another message; if it has a paused queue, resume or clear it from Magi web before sending. If delivery is uncertain,
 check the conversation before retrying: the draft is kept and never resent automatically.
 
-Press `gx` on a Magi row or in its transcript to open that conversation in Magi Web. Use `:OmpChatBrowser` without
-keymaps.
+Press `gx` on a Magi row or in its transcript to open that conversation in Magi Web. On a link in the transcript, `gx`
+opens the link instead. Use `:OmpChatBrowser` without keymaps.
 
 ## Prompt buffer
 
@@ -220,9 +220,9 @@ Use `<C-c>` in the chat to interrupt, or `q` to close a view without stopping om
 for images, model picking and interactive dialogs.
 
 Press `gx` on its `external` row or in the Direct chat buffer to open the same conversation in the default browser,
-or use `:OmpChatBrowser` without keymaps. The page stays on that conversation: once the Direct process switches to
-another one, it stops instead of following. If no unique Direct chat matches, or the deck is too old to support such
-links, no browser opens.
+or use `:OmpChatBrowser` without keymaps. On a link in the chat, `gx` opens the link instead. The page stays on that
+conversation: once the Direct process switches to another one, it stops instead of following. If no unique Direct chat
+matches, or the deck is too old to support such links, no browser opens.
 
 ## Configuration
 

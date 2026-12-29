@@ -479,7 +479,7 @@ local function open(url, id, session)
     c.ensure_draft()
     command(c.buf, "OmpDeckPrompt", prompt)
     command(c.buf, "OmpDeckAbort", abort)
-    chat_buffer.bind_browser(c.buf, function()
+    chat_buffer.bind_transcript_browser(c.buf, function()
       M.open_browser(session, function()
         return api.nvim_get_current_buf() == c.buf
       end)
