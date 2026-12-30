@@ -98,7 +98,7 @@ transcript yet cannot be discovered this way.
 | --- | --- |
 | `<CR>` | Focus a console, join a Collab host, open a Magi or deck Direct chat, or resume a saved session |
 | `gx` | Open the selected Magi or deck Direct conversation in the default browser |
-| `n` | Start a new console |
+| `a` | Start a new console |
 | `r` | Refresh the list |
 | `q` | Close the sidebar without stopping any console |
 
