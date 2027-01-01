@@ -1,13 +1,12 @@
 local test = require("mini.test")
 local eq = test.expect.equality
 local child = test.new_child_neovim()
-local root, host, other
+local root, host
 
 --- A fresh editor sharing only the files on disk with the previous one, like after a reboot.
-local function boot(editor)
-  editor = editor or child
-  editor.restart()
-  editor.lua(
+local function boot()
+  child.restart()
+  child.lua(
     [[
     local repo, root = ...
     vim.opt.runtimepath:prepend(repo)
@@ -94,13 +93,10 @@ local T = test.new_set({
       root = vim.fn.has("win32") == 1 and vim.fs.normalize(vim.fn.tempname())
         or assert(vim.uv.fs_mkdtemp("/tmp/omp-XXXXXX"))
       vim.fn.mkdir(root, "p")
-      host, other = nil, nil
+      host = nil
       boot()
     end,
     post_case = function()
-      if other then
-        other.stop()
-      end
       if host then
         vim.uv.kill(host.omp_pid, "sigterm")
         vim.wait(2000, function()
@@ -278,47 +274,6 @@ T["does not reopen a session whose omp has not taken ownership yet"] = function(
   run(a)
   eq(restore(), {})
   eq(notes(), "omp: reopened 0 of 1 sessions, 1 still running")
-end
-
-T["blocks another editor before host registration and allows a retry after launch fails"] = function()
-  local a, cwd = transcript("a")
-  run(a)
-  child.cmd("OmpSave")
-  boot()
-  other = test.new_child_neovim()
-  boot(other)
-
-  child.lua([[
-    require("omp_term").setup({ exe = "test-omp", checktime = false, persistent = true })
-    require("omp_term.host").spawn = function()
-      _G.launching = true
-      assert(vim.wait(5000, function() return _G.fail_launch end))
-      return nil, "test launch failure"
-    end
-  ]])
-  child.cmd("OmpRestore")
-  assert(vim.wait(2000, function()
-    return child.lua_get("launching == true")
-  end, 10))
-
-  other.cmd("OmpRestore!")
-  assert(vim.wait(2000, function()
-    return other.lua_get("#notes") > 0
-  end, 10))
-  eq(other.lua_get("started"), {})
-  eq(other.lua_get("notes"), { "omp: already restoring sessions" })
-
-  child.lua("fail_launch = true")
-  assert(vim.wait(2000, function()
-    return notes():find("reopened 0 of 1 sessions", 1, true) ~= nil
-  end, 10))
-
-  other.lua("notes = {}")
-  other.cmd("OmpRestore")
-  assert(vim.wait(2000, function()
-    return other.lua_get("notes[#notes] == 'omp: reopened 1 of 1 sessions'")
-  end, 10))
-  eq(other.lua_get("started"), { { cmd = { "test-omp", "--resume", a }, cwd = cwd } })
 end
 
 T["does not reopen sessions whose registered hosts are starting without a local console"] = function()

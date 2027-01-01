@@ -145,26 +145,13 @@ function M.restore(continue)
   if not list then
     return
   end
-  -- Serialize the lease check and launch across editors, including the gap before host registration.
-  local acquire = require("omp_term.restore_lock")
-  local release, err = acquire(vim.fs.joinpath(vim.fs.dirname(file()), "restore.lock"))
-  if not release then
-    if err then
-      return vim.notify("omp: cannot lock saved sessions: " .. err, vim.log.levels.ERROR)
-    end
-    return vim.notify("omp: already restoring sessions", vim.log.levels.WARN)
-  end
   restoring = true
   local sessions = require("omp_term.sessions")
   local exe = require("omp_term").exe()
   local opened, running, failed = 0, 0, 0
   local win
-  local function unlock()
-    restoring = false
-    release()
-  end
   local function finish()
-    unlock()
+    restoring = false
     local parts = { ("omp: reopened %d of %d sessions"):format(opened, #list) }
     if running > 0 then
       parts[#parts + 1] = running .. " still running"
@@ -185,7 +172,7 @@ function M.restore(continue)
     sessions.lease({ s.id }, function(held, unknown)
       if not held then
         if i == 1 then
-          unlock()
+          restoring = false
           return vim.notify("omp: could not check which sessions are running; not restoring", vim.log.levels.ERROR)
         end
         failed = failed + #list - i + 1
