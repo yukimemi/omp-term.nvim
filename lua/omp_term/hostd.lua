@@ -256,6 +256,7 @@ fn.writefile({
     omp_pid = fn.jobpid(job),
     cwd = spec.cwd,
     cmd = spec.cmd,
+    profile = spec.profile,
     terminal_id = terminal_id,
     exit_file = spec.exit_file,
     started = os.time(),

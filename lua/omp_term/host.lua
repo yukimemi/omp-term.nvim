@@ -10,6 +10,7 @@ local uv = vim.uv
 ---@field omp_pid integer? child omp process, absent in older host registrations
 ---@field cwd string
 ---@field cmd string[]
+---@field profile string? absent in older host registrations
 ---@field terminal_id string?
 ---@field exit_file string
 
@@ -61,6 +62,7 @@ function M.spawn(cmd, cwd, env, terminal_id, size)
   local info_file = vim.fs.joinpath(hosts, id .. ".json")
   local exit_file = vim.fs.joinpath(hosts, id .. ".exit")
   local spec = { cmd = cmd, cwd = cwd, id = id, pipe = pipe, info_file = info_file, exit_file = exit_file }
+  spec.profile = require("omp_term.sessions").launch_profile(cmd, env)
   spec.terminal_id = terminal_id
   spec.width, spec.height = size[1], size[2]
   local hostd = vim.fs.joinpath(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)), "hostd.lua")

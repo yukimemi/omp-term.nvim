@@ -190,6 +190,14 @@ local function read(path, fs)
   }
 end
 
+--- Read the session identity from the transcript, not from its filename.
+---@param path string
+---@return string?
+function M.transcript_id(path)
+  local session = read(path, sync)
+  return session and session.id
+end
+
 --- Scan beyond the title window without reading or decoding an unbounded JSONL entry.
 local function read_conversation(fd, checkpoint)
   local complete = true
@@ -432,6 +440,29 @@ function M.terminal_env()
   return env, "apple-" .. id
 end
 
+--- Effective profile at launch, including the default so it cannot be mistaken for the editor's current profile.
+---@param cmd string[]
+---@param env table<string, string>?
+---@return string
+function M.launch_profile(cmd, env)
+  local profile
+  for i, arg in ipairs(cmd) do
+    if arg == "--" then
+      break
+    elseif arg == "--profile" then
+      profile = cmd[i + 1]
+      break
+    elseif arg:match("^--profile=") then
+      profile = arg:sub(11)
+      break
+    end
+  end
+  profile = profile
+    or (env and env.OMP_PROFILE or vim.env.OMP_PROFILE)
+    or (env and env.PI_PROFILE or vim.env.PI_PROFILE)
+  return profile and profile ~= "" and profile or "default"
+end
+
 local function breadcrumb(c)
   local id = c.terminal_id
   if not id then
@@ -441,17 +472,7 @@ local function breadcrumb(c)
     end
     id = pty:sub(6):gsub("/", "-")
   end
-  local profile
-  for i, arg in ipairs(c.cmd) do
-    if arg == "--" then
-      break
-    elseif arg == "--profile" then
-      profile = c.cmd[i + 1]
-    elseif arg:match("^--profile=") then
-      profile = arg:sub(11)
-    end
-  end
-  return vim.fs.joinpath(storage("state", profile), id)
+  return vim.fs.joinpath(storage("state", c.profile or M.launch_profile(c.cmd)), id)
 end
 
 local function active(c, fs)
