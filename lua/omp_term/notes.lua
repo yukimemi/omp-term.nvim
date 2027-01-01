@@ -2,102 +2,121 @@
 local M = {}
 local uv = vim.uv
 local state = require("omp_term.state")
-local NAME = "notes.json"
-local notes, stamp
+local DIR = "notes"
+
+local function name(id, extension)
+  return DIR .. "/" .. vim.fn.sha256(id) .. extension
+end
+
+local function read_text(path)
+  local fd, open_err, code = uv.fs_open(path, "r", 0)
+  if not fd then
+    if code ~= "ENOENT" then
+      return nil, open_err
+    end
+    return nil
+  end
+  local stat = uv.fs_fstat(fd)
+  local data = stat and uv.fs_read(fd, stat.size, 0)
+  uv.fs_close(fd)
+  local ok, note = pcall(vim.json.decode, data)
+  if ok and type(note) == "table" and type(note.text) == "string" then
+    return note.text
+  end
+  return nil, "cannot read " .. path
+end
 
 ---@class OmpNote
 ---@field mark boolean?
 ---@field text string?
 
-local function read(path)
-  local f = io.open(path, "rb")
-  if not f then
-    return nil
+local function no_note() end
+
+--- Read annotations once per redraw, then look up rows without touching the filesystem.
+---@return fun(id: string?): OmpNote?
+function M.reader()
+  local dir = state.path(DIR)
+  local scan, err, code = uv.fs_scandir(dir)
+  if not scan then
+    if code ~= "ENOENT" then
+      vim.notify_once("omp: " .. err, vim.log.levels.ERROR)
+    end
+    return no_note
   end
-  local data = f:read("*a")
-  f:close()
-  local ok, result = pcall(vim.json.decode, data)
-  if not ok or type(result) ~= "table" then
-    return nil
-  end
-  for _, note in pairs(result) do
-    if type(note) ~= "table" or (note.text ~= nil and type(note.text) ~= "string") then
-      return nil
+  local notes = {}
+  while true do
+    local filename = uv.fs_scandir_next(scan)
+    if not filename then
+      break
+    end
+    local key, extension = filename:match("^(%x+)%.(%a+)$")
+    if extension == "mark" then
+      notes[key] = notes[key] or {}
+      notes[key].mark = true
+    elseif extension == "json" then
+      local text, read_err = read_text(vim.fs.joinpath(dir, filename))
+      if text then
+        notes[key] = notes[key] or {}
+        notes[key].text = text
+      elseif read_err then
+        vim.notify_once("omp: " .. read_err, vim.log.levels.ERROR)
+      end
     end
   end
-  return result
+  if not next(notes) then
+    return no_note
+  end
+  return function(id)
+    return id and notes[vim.fn.sha256(id)]
+  end
 end
 
---- Every note by session, read again only when the file changed.
----@return table<string, OmpNote>? notes nil if the file cannot be read
-function M.all()
-  local path = state.path(NAME)
-  local stat, _, code = uv.fs_stat(path)
-  if code == "ENOENT" then
-    notes, stamp = {}, nil
-    return notes
-  end
-  local current = stat and table.concat({ stat.mtime.sec, stat.mtime.nsec, stat.size, stat.ino }, ":") or code
-  if not notes or current ~= stamp then
-    notes = stat and read(path)
-    if not notes and current ~= stamp then
-      vim.notify("omp: cannot read " .. path, vim.log.levels.ERROR)
-    end
-    stamp = current
-  end
-  return notes or nil
-end
-
-local function update(id, change)
-  local path = state.path(NAME)
-  local release, lock_err
-  local ok, err = pcall(function()
-    local try_lock = require("omp_term.notes_lock")
-    local lock = path .. ".lockfile"
-    local function acquire()
-      release, lock_err = try_lock(lock)
-      return release ~= false
-    end
-
-    vim.fn.mkdir(vim.fs.dirname(path), "p")
-    if not acquire() then
-      vim.wait(1000, acquire, 10)
-    end
-    assert(release, lock_err or ("notes are locked: " .. lock))
-
-    -- Bypass the cache after acquiring the lock: the previous writer may have just replaced the file.
-    notes = nil
-    local changed = assert(M.all(), "cannot read " .. path)
-    notes = nil
-    local note = changed[id] or {}
-    change(note)
-    changed[id] = next(note) and note or nil
-    assert(state.write(NAME, changed))
-  end)
-  if release then
-    local released, release_err = release()
-    if not released then
-      vim.notify("omp: cannot release notes lock: " .. release_err, vim.log.levels.ERROR)
-    end
-  end
-  if not ok then
-    vim.notify("omp: note not saved: " .. err, vim.log.levels.ERROR)
-  end
+local function save_error(err)
+  vim.notify("omp: note not saved: " .. err, vim.log.levels.ERROR)
 end
 
 ---@param id string
 function M.toggle_mark(id)
-  update(id, function(note)
-    note.mark = not note.mark or nil
-  end)
+  local path = state.path(name(id, ".mark"))
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  -- The empty directory is the mark itself. If another toggle creates it first, retry the removal.
+  while true do
+    local removed, remove_err, remove_code = uv.fs_rmdir(path)
+    if removed then
+      return
+    elseif remove_code ~= "ENOENT" then
+      return save_error(remove_err)
+    end
+    local created, create_err, create_code = uv.fs_mkdir(path, 448)
+    if created then
+      return
+    elseif create_code ~= "EEXIST" then
+      return save_error(create_err)
+    end
+  end
 end
 
 ---@param id string
 ---@param text string an empty text removes the note
 function M.set_text(id, text)
-  update(id, function(note)
-    note.text = text ~= "" and text or nil
-  end)
+  local file = name(id, ".json")
+  local path = state.path(file)
+  local _, read_err = read_text(path)
+  if read_err then
+    return save_error(read_err)
+  end
+
+  if text == "" then
+    local removed, err, code = uv.fs_unlink(path)
+    if not removed and code ~= "ENOENT" then
+      save_error(err)
+    end
+  else
+    local ok, err = state.write(file, { text = text })
+    if not ok then
+      save_error(err)
+    end
+  end
 end
 
 return M

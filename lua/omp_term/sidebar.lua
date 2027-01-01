@@ -237,7 +237,7 @@ end
 
 local function render(view, list, paths, ids)
   local lines, entries, headings, highlights = {}, {}, {}, {}
-  local noted = notes.all() or {}
+  local note_for = notes.reader()
   local function highlight(line, col, text, group)
     highlights[line] = { col = col, end_col = col + #text, hl_group = group }
   end
@@ -246,7 +246,7 @@ local function render(view, list, paths, ids)
     headings[#headings + 1] = #lines - 1
   end
   local function row(entry, icon, name, detail)
-    local note = noted[note_id(entry)] or {}
+    local note = note_for(note_id(entry)) or {}
     if note.mark then
       highlight(#lines, #icon + 1, "★", "DiagnosticWarn")
       name = "★ " .. name
@@ -863,7 +863,7 @@ local function annotate(view, change)
 end
 
 local function edit_note(id, done)
-  local note = (notes.all() or {})[id] or {}
+  local note = notes.reader()(id) or {}
   vim.ui.input({ prompt = "Note: ", default = note.text or "" }, function(text)
     if text then
       notes.set_text(id, sessions.label(text))

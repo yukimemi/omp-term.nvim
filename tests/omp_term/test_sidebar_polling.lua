@@ -576,14 +576,13 @@ local function hold_note_write()
   local proceed = vim.fs.joinpath(root, "writer-proceed")
   local worker = [[
     vim.opt.runtimepath:prepend(vim.uv.cwd())
-    local state = require("omp_term.state")
-    local write = state.write
-    state.write = function(...)
+    local rename = vim.uv.fs_rename
+    vim.uv.fs_rename = function(...)
       assert(vim.uv.fs_mkdir(arg[1], 448))
       assert(vim.wait(5000, function()
         return vim.uv.fs_stat(arg[2]) ~= nil
       end, 10))
-      return write(...)
+      return rename(...)
     end
     vim.notify = error
     require("omp_term.notes").set_text("elsewhere", "theirs")
@@ -601,86 +600,84 @@ local function hold_note_write()
   return proceed
 end
 
-T["preserves another editor's note when marking a session during its save"] = function()
+T["saves independent changes without waiting for a paused editor"] = function()
   transcript("saved", "Saved history")
+  transcript("elsewhere", "Other history")
   vim.cmd.OmpSessions()
   finish(collab, ok)
   finish(leases, lease_ok)
-  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
 
-  local state = require("omp_term.state")
-  local file = state.path("notes.json")
-  assert(state.write("notes.json", { saved = { text = "keep" } }))
-  eq(require("omp_term.notes").all().saved.text, "keep")
   local proceed = hold_note_write()
-  vim.schedule(function()
-    assert(uv.fs_mkdir(proceed, 448))
-  end)
-
+  vim.wait(1100, function()
+    return false
+  end, 50)
+  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  answer("mine")
+  press("c")
+  eq(sidebar_text():find("» mine", 1, true) ~= nil, true)
+  assert(vim.fn.search("^○ Other history$", "cw") > 0)
   press("x")
+  eq(sidebar_text():find("★ Other history", 1, true) ~= nil, true)
+  eq(sidebar_text():find("» theirs", 1, true), nil)
+
+  assert(uv.fs_mkdir(proceed, 448))
   local result = note_writer:wait()
   note_writer = nil
   assert(result.code == 0, result.stderr)
-  eq(
-    vim.json.decode(table.concat(vim.fn.readfile(file))),
-    { saved = { mark = true, text = "keep" }, elsewhere = { text = "theirs" } }
-  )
+  press("r")
+  eq(vim.fn.search("^○ ★ Other history\\n.*\\n  » theirs$", "cw") > 0, true)
+  eq(vim.fn.search("^○ Saved history\\n.*\\n  » mine$", "cw") > 0, true)
 end
 
-T["can mark a session after another editor is killed during a save"] = function()
-  transcript("saved", "Saved history")
+T["can save a note after another editor is killed during its save"] = function()
+  transcript("elsewhere", "Other history")
   vim.cmd.OmpSessions()
   finish(collab, ok)
   finish(leases, lease_ok)
-  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  assert(vim.fn.search("^○ Other history$", "cw") > 0)
+  answer("previous")
+  press("c")
 
-  local state = require("omp_term.state")
-  local file = state.path("notes.json")
-  assert(state.write("notes.json", { saved = { text = "keep" } }))
   hold_note_write()
   note_writer:kill(9)
   local result = note_writer:wait()
   note_writer = nil
   eq(result.signal, 9)
 
-  press("x")
-  eq(vim.json.decode(table.concat(vim.fn.readfile(file))), { saved = { mark = true, text = "keep" } })
+  press("r")
+  eq(sidebar_text():find("» previous", 1, true) ~= nil, true)
+  eq(sidebar_text():find("» theirs", 1, true), nil)
+  assert(vim.fn.search("^○ Other history$", "cw") > 0)
+  answer("next")
+  press("c")
+  eq(sidebar_text():find("» next", 1, true) ~= nil, true)
 end
 
-T["shows notes of another editor and never overwrites a file it cannot read"] = function()
+T["never overwrites a note it cannot read and can still change its mark"] = function()
   transcript("saved", "Saved history")
   vim.cmd.OmpSessions()
   finish(collab, ok)
   finish(leases, lease_ok)
-  local file = require("omp_term.state").path("notes.json")
+  local file = require("omp_term.state").path("notes/" .. vim.fn.sha256("saved") .. ".json")
   vim.fn.mkdir(vim.fs.dirname(file), "p")
-  vim.fn.writefile({ '{"saved":{"text":"theirs"},"elsewhere":{"mark":true}}' }, file)
-  advance(10000)
-  finish(collab, ok)
-  eq(sidebar_text():find("  » theirs", 1, true) ~= nil, true)
-  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
-  press("x")
-  eq(
-    vim.json.decode(table.concat(vim.fn.readfile(file))),
-    { saved = { text = "theirs", mark = true }, elsewhere = { mark = true } }
-  )
-
-  local errors = 0
-  vim.notify = function(_, level)
-    eq(level, vim.log.levels.ERROR)
-    errors = errors + 1
-  end
   vim.fn.writefile({ "{broken" }, file)
-  press("x")
-  eq(errors, 2)
-  eq(vim.fn.readfile(file), { "{broken" })
-  press("r")
-  eq(errors, 2)
 
-  vim.fn.writefile({ "{}" }, file)
+  local save_errors = 0
+  vim.notify = function(message, level)
+    eq(level, vim.log.levels.ERROR)
+    if message:find("note not saved", 1, true) then
+      save_errors = save_errors + 1
+    end
+  end
+  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  answer("replacement")
+  press("c")
+  eq(vim.fn.readfile(file), { "{broken" })
+  eq(save_errors, 1)
   press("x")
-  eq(vim.json.decode(table.concat(vim.fn.readfile(file))), { saved = { mark = true } })
-  eq(errors, 2)
+  eq(sidebar_text():find("★ Saved history", 1, true) ~= nil, true)
+  eq(vim.fn.readfile(file), { "{broken" })
+  eq(save_errors, 1)
 end
 
 T["refuses a note on a row without a conversation"] = function()
@@ -700,7 +697,7 @@ T["refuses a note on a row without a conversation"] = function()
     press("c")
   end
   eq(warnings, 6)
-  eq(vim.uv.fs_stat(require("omp_term.state").path("notes.json")), nil)
+  eq(vim.uv.fs_stat(require("omp_term.state").path("notes")), nil)
 end
 
 T["retries failed ancestry queries but remembers a dead parent while its child remains published"] = function()
