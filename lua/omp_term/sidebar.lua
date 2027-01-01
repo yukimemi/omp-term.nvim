@@ -27,6 +27,7 @@ local backoff = 1
 local published_hosts = {}
 -- instanceId -> status in the last successful poll (nil before the first one), and when a turn was seen to end.
 local statuses, finished = nil, {}
+local detached_visits = {}
 local jump_pending = false
 local status_hl = {
   ["input required"] = "DiagnosticWarn",
@@ -156,6 +157,12 @@ local function local_items()
   for _, h in ipairs(require("omp_term.host").list()) do
     if not shown[h.id] then
       items[#items + 1] = { key = h.id, host = h }
+      shown[h.id] = true
+    end
+  end
+  for id in pairs(detached_visits) do
+    if not shown[id] then
+      detached_visits[id] = nil
     end
   end
   return items
@@ -793,6 +800,14 @@ api.nvim_create_autocmd({ "BufEnter", "BufLeave" }, {
   end,
 })
 
+--- Remember the last visit to a persistent session after its console buffer is gone.
+function M.detached(c)
+  local visited = current_console() == c and now() or c.visited
+  if visited then
+    detached_visits[c.host.id] = visited
+  end
+end
+
 local function from_sidebar(view)
   local origin = view.origin
   if api.nvim_win_is_valid(origin) and api.nvim_win_get_tabpage(origin) == view.tab then
@@ -818,12 +833,20 @@ local function show(item)
   if view and api.nvim_get_current_win() == view.win then
     from_sidebar(view)
   end
+  local id = item.collab and item.collab.instanceId
+  local ended = id and finished[id]
+  local function opened(opened_console)
+    if ended and finished[id] == ended and current_console() == opened_console then
+      finished[id] = nil
+    end
+  end
   if c then
     console.focus(c)
+    opened(c)
   elseif item.host then
-    console.reattach(item.host)
+    console.reattach(item.host, nil, opened)
   else
-    attach.join(item.collab)
+    attach.join(item.collab, opened)
   end
 end
 
@@ -845,8 +868,12 @@ local function next_item(list)
         return item
       end
       local ended = finished[h.instanceId]
-      if not done and ended and not (c and c.visited and c.visited >= ended) then
-        done = item
+      if not done and ended then
+        local host = item.host or (c and c.host)
+        local visited = (c and c.visited) or (host and detached_visits[host.id])
+        if not visited or visited < ended then
+          done = item
+        end
       end
     end
   end
@@ -856,7 +883,6 @@ end
 attend = function(list, events, jumping)
   local target = jumping and next_item(list)
   if target then
-    finished[target.collab.instanceId] = nil
     show(target)
   elseif jumping then
     vim.notify("omp: no other session is waiting", vim.log.levels.INFO)

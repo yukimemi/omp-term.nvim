@@ -4,13 +4,14 @@ local api, uv = vim.api, vim.uv
 local omp = require("omp_term")
 local console = require("omp_term.console")
 local attach = require("omp_term.attach")
-local join, reattach = attach.join, console.reattach
+local join, open, reattach = attach.join, console.open, console.reattach
 local original_config = vim.deepcopy(omp.config)
-local notify, jobstart = vim.notify, vim.fn.jobstart
+local notify, jobstart, system = vim.notify, vim.fn.jobstart, vim.system
 local terminal_cmd = { vim.v.progpath, "--headless", "-u", "NONE" }
 local terminal_job, note_writer
 local agent_dir, state_home, input = vim.env.PI_CODING_AGENT_DIR, vim.env.XDG_STATE_HOME, vim.ui.input
-local host = package.loaded["omp_term.host"]
+local host = require("omp_term.host")
+local persistent_host, persistent_state
 local mock_uv, queued, hosts, ancestry
 local clock, timers, slices, collab, leases, attempts, fail_spawn, root
 local ok = { code = 0, stdout = '{"hosts":[]}' }
@@ -148,6 +149,7 @@ local T = test.new_set({
         end
       end
       package.loaded["omp_term.host"] = {
+        connect = host.connect,
         list = function()
           return hosts
         end,
@@ -156,7 +158,23 @@ local T = test.new_set({
       vim.cmd("runtime plugin/omp_term.lua")
     end,
     post_case = function()
-      vim.fn.jobstart = jobstart
+      vim.fn.jobstart, vim.system = jobstart, system
+      if persistent_host then
+        local c = console.current()
+        if c then
+          console.detach(c)
+        end
+        uv.kill(persistent_host.omp_pid, "sigterm")
+        vim.wait(2000, function()
+          local _, _, err = uv.kill(persistent_host.pid, 0)
+          return err == "ESRCH"
+        end, 20)
+        persistent_host = nil
+      end
+      if persistent_state then
+        vim.fn.delete(persistent_state, "rf")
+        persistent_state = nil
+      end
       if note_writer then
         note_writer:kill(9)
         note_writer:wait()
@@ -180,7 +198,7 @@ local T = test.new_set({
       package.loaded["omp_term.notes"] = nil
       package.loaded["omp_term.host"] = host
       vim.notify, vim.ui.input = notify, input
-      attach.join, console.reattach = join, reattach
+      attach.join, console.open, console.reattach = join, open, reattach
       vim.env.PI_CODING_AGENT_DIR = agent_dir
       vim.env.XDG_STATE_HOME = state_home
       vim.fn.delete(root, "rf")
@@ -808,11 +826,9 @@ T["keeps quiet about the console under the cursor and jumps to input before fini
   vim.cmd.OmpNext()
   publish({ "here", "input", pid }, { "detached", "idle", 101 }, { "far", "input" })
   expect({ "join far" })
-  for _, expected in ipairs({ "reattach host", "omp: no other session is waiting" }) do
-    vim.cmd.OmpNext()
-    publish({ "here", "input", pid }, { "detached", "idle", 101 }, { "far", "busy" })
-    expect({ expected })
-  end
+  vim.cmd.OmpNext()
+  publish({ "here", "input", pid }, { "detached", "idle", 101 }, { "far", "busy" })
+  expect({ "reattach host" })
 
   vim.cmd.enew()
   vim.cmd.OmpNext()
@@ -854,6 +870,82 @@ T["offers a finished console until it is looked at, with notifications off"] = f
   next_when("idle")
   eq(api.nvim_get_current_buf() ~= c.buf, true)
   expect({ "omp: no other session is waiting" })
+end
+
+T["does not offer a viewed completion after detach, but offers a later completion"] = function()
+  -- Keep the host socket under the Unix path length limit.
+  persistent_state = vim.fn.has("win32") == 1 and vim.fn.tempname() or assert(uv.fs_mkdtemp("/tmp/omp-XXXXXX"))
+  vim.env.XDG_STATE_HOME = persistent_state
+  omp.setup({ opener = "enew", checktime = false })
+  local cmd = vim.list_extend(vim.deepcopy(terminal_cmd), { "-i", "NONE", "-c", "lua print('ready')" })
+  persistent_host = assert(host.spawn(cmd, root, nil, nil, { 80, 24 }))
+  hosts[1] = persistent_host
+  local expect = record()
+  console.reattach = reattach
+  local function next_when(state)
+    clock = clock + 1000
+    vim.cmd.OmpNext()
+    publish({ "one", state, persistent_host.omp_pid })
+  end
+
+  omp.setup({ notify = true })
+  flush()
+  publish({ "one", "busy", persistent_host.omp_pid })
+  advance(10000)
+  publish({ "one", "idle", persistent_host.omp_pid })
+  expect({ "omp: one finished" })
+  clock = clock + 1000
+  vim.cmd.OmpReattach()
+  eq(console.current().host.id, persistent_host.id)
+  vim.cmd("stopinsert | OmpDetach")
+  eq(console.current(), nil)
+  next_when("idle")
+  expect({ "omp: no other session is waiting" })
+
+  next_when("busy")
+  expect({ "omp: no other session is waiting" })
+  next_when("idle")
+  eq(console.current().host.id, persistent_host.id)
+  expect({})
+  vim.cmd("stopinsert | enew")
+  next_when("idle")
+  expect({ "omp: no other session is waiting" })
+end
+
+T["retries an unread remote completion when the Collab link fails"] = function()
+  local expect = record()
+  attach.join = join
+  local links = {}
+  vim.system = function(argv, _, callback)
+    eq({ argv[2], argv[3], argv[4], argv[5] }, { "collab", "link", "remote", "--json" })
+    links[#links + 1] = callback
+  end
+  console.open = function()
+    local c = assert(open(terminal_cmd, root))
+    terminal_job = c.job
+    return c
+  end
+  local function next_when(state)
+    clock = clock + 1000
+    vim.cmd.OmpNext()
+    publish({ "remote", state })
+  end
+
+  next_when("busy")
+  expect({ "omp: no other session is waiting" })
+  next_when("idle")
+  finish(links, { code = 1, stderr = "temporary link failure" })
+  expect({ "omp: temporary link failure" })
+  eq(console.current(), nil)
+
+  next_when("idle")
+  finish(links, { code = 0, stdout = '{"url":"test://remote"}' })
+  eq(api.nvim_get_current_buf(), console.current().buf)
+  -- Closing the replica would discard its buffer-local visit, so leave it open but move away.
+  vim.cmd("stopinsert | enew")
+  next_when("idle")
+  expect({ "omp: no other session is waiting" })
+  eq(#links, 0)
 end
 
 T["waits for ancestry instead of joining its own detached session, and reports a failed check"] = function()

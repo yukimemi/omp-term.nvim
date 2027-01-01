@@ -399,6 +399,10 @@ local function on_exit(buf, code, ended)
   if not c then
     return
   end
+  local sidebar = not ended and c.host and package.loaded["omp_term.sidebar"]
+  if sidebar then
+    sidebar.detached(c)
+  end
   consoles[buf] = nil
   if c.host then
     pcall(vim.fn.chanclose, c.rpc)
@@ -585,8 +589,9 @@ end
 --- Replay a running host's output, or join an older host through Collab if published.
 ---@param host OmpHost
 ---@param win integer? reuse this window while it exists
+---@param on_open? fun(c: OmpConsole) called only if a console opens
 ---@return OmpConsole?
-function M.reattach(host, win)
+function M.reattach(host, win, on_open)
   ensure_autocmds()
   local rpc = require("omp_term.host").connect(host)
   if not rpc then
@@ -623,7 +628,7 @@ function M.reattach(host, win)
     pcall(vim.fn.chanclose, rpc)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     if ok and type(state) == "table" and state.legacy == true then
-      require("omp_term.attach").join_host(host)
+      require("omp_term.attach").join_host(host, on_open)
       return nil
     end
     local reason = not ok and tostring(state) or type(state) == "table" and state.error or "invalid host reply"
@@ -711,6 +716,9 @@ function M.reattach(host, win)
   register(c)
   sync_size(c)
   watch()
+  if on_open then
+    on_open(c)
+  end
   return c
 end
 
