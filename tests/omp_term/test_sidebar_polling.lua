@@ -948,6 +948,21 @@ T["retries an unread remote completion when the Collab link fails"] = function()
   eq(#links, 0)
 end
 
+T["keeps a notification when the next poll fails before ancestry arrives"] = function()
+  hosts[1] = { id = "legacy", pid = 101, cwd = root, cmd = {} }
+  local expect = record()
+  omp.setup({ notify = true })
+  flush()
+  publish({ "one", "busy", 103 })
+  advance(10000)
+  publish({ "one", "input", 103 })
+  expect({})
+  advance(10000)
+  finish(collab, { code = 1 })
+  finish(ancestry, { code = 0, stdout = '{"103":102,"102":101}' })
+  expect({ "omp: one needs your input" })
+end
+
 T["waits for ancestry instead of joining its own detached session, and reports a failed check"] = function()
   hosts[1] = { id = "legacy", pid = 101, cwd = root, cmd = {} }
   local expect = record()

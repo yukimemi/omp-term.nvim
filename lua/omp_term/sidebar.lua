@@ -892,17 +892,20 @@ attend = function(list, events, jumping)
   end
   local here = focus.focused and current_console() or nil
   for _, h in ipairs(events) do
-    for _, item in ipairs(list) do
-      if item.collab and item.collab.instanceId == h.instanceId then
-        if item ~= target and not (here and item.console == here) then
-          local input = status(h) == "input required"
-          vim.notify(
-            ("omp: %s %s"):format(describe(item), input and "needs your input" or "finished"),
-            input and vim.log.levels.WARN or vim.log.levels.INFO
-          )
-        end
+    -- A poll that failed in the meantime leaves no published session to match; report the change all the same.
+    local item = { collab = h }
+    for _, candidate in ipairs(list) do
+      if candidate.collab and candidate.collab.instanceId == h.instanceId then
+        item = candidate
         break
       end
+    end
+    if item ~= target and not (here and item.console == here) then
+      local input = status(h) == "input required"
+      vim.notify(
+        ("omp: %s %s"):format(describe(item), input and "needs your input" or "finished"),
+        input and vim.log.levels.WARN or vim.log.levels.INFO
+      )
     end
   end
 end
