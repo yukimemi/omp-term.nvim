@@ -231,7 +231,8 @@ local function note_id(entry)
     return "magi:" .. entry.magi_chat.id
   end
   -- A Collab guest has a session of its own, but shows the published one.
-  return s and (s.collab_parent or s.id) or (collab and type(collab.sessionId) == "string" and collab.sessionId) or nil
+  local id = s and (s.collab_parent or s.id) or (collab and collab.sessionId)
+  return type(id) == "string" and id ~= "" and id or nil
 end
 
 local function render(view, list, paths, ids)

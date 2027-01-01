@@ -48,39 +48,19 @@ function M.all()
   return notes or nil
 end
 
+-- Deliberately without a lock: this runs only on a key press and never yields between reading the current file and
+-- replacing it. Two editors would have to receive their keys within the same few milliseconds.
 local function update(id, change)
-  local path = state.path(NAME)
-  -- Use a new name so an abandoned .lock directory cannot block the OS lock.
-  local lock = path .. ".lockfile"
-  local release, lock_err
-  local ok, err = pcall(function()
-    local try_lock = require("omp_term.notes_lock")
-    local function acquire()
-      release, lock_err = try_lock(lock)
-      return release ~= false
-    end
-
-    vim.fn.mkdir(vim.fs.dirname(path), "p")
-    if not acquire() then
-      vim.wait(1000, acquire, 10)
-    end
-    assert(release, lock_err or ("notes are locked: " .. lock))
-
-    -- Read from disk only after taking the lock; a preceding writer may have just saved.
-    notes = nil
-    local changed = assert(M.all(), "cannot read " .. path)
-    notes = nil
-    local note = changed[id] or {}
-    change(note)
-    changed[id] = next(note) and note or nil
-    assert(state.write(NAME, changed))
-  end)
-  if release then
-    local released, release_err = release()
-    if not released then
-      vim.notify("omp: cannot release notes lock: " .. release_err, vim.log.levels.ERROR)
-    end
+  local all = M.all()
+  if not all then
+    -- Writing would lose the notes that could not be read.
+    return vim.notify("omp: note not saved: cannot read " .. state.path(NAME), vim.log.levels.ERROR)
   end
+  local changed = vim.deepcopy(all)
+  local note = changed[id] or {}
+  change(note)
+  changed[id] = next(note) and note or nil
+  local ok, err = state.write(NAME, changed)
   if not ok then
     vim.notify("omp: note not saved: " .. err, vim.log.levels.ERROR)
   end
