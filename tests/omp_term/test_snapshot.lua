@@ -28,8 +28,14 @@ local function boot()
       if argv[1] ~= "test-omp" then
         return system(argv, opts, callback)
       end
-      _G.leased = vim.list_slice(argv, 6)
-      callback({ code = lease_fails and 1 or 0, stdout = vim.json.encode({ held = held, unknown = unknown }) })
+      local ids = vim.list_slice(argv, 6)
+      local function requested(id)
+        return vim.tbl_contains(ids, id)
+      end
+      callback({
+        code = lease_fails and 1 or 0,
+        stdout = vim.json.encode({ held = vim.tbl_filter(requested, held), unknown = vim.tbl_filter(requested, unknown) }),
+      })
     end
     vim.fn.jobstart = function(cmd, opts)
       started[#started + 1] = { cmd = cmd, cwd = vim.fs.normalize(opts.cwd) }
@@ -111,7 +117,6 @@ T["reopens every saved session in one window after a restart"] = function()
     { cmd = { "test-omp", "--resume", b }, cwd = b_cwd },
     { cmd = { "test-omp", "--resume", c }, cwd = c_cwd },
   })
-  eq(child.lua_get("leased"), { "a", "b", "c" })
   eq(notes(), "omp: reopened 3 of 3 sessions")
   eq(#child.api.nvim_list_wins(), 2)
   eq(child.lua_get([[#require("omp_term.console").list()]]), 3)
@@ -142,6 +147,39 @@ T["leaves running sessions alone and reports missing transcripts"] = function()
   child.lua("lease_fails = true")
   eq(restore(), {})
   assert(notes():find("not restoring", 1, true), notes())
+end
+
+T["skips a session claimed while the previous console opens"] = function()
+  local a, a_cwd = transcript("a")
+  local b = transcript("b")
+  local c, c_cwd = transcript("c")
+  run(a)
+  run(b)
+  run(c)
+  child.cmd("OmpSave")
+  boot()
+  child.lua(
+    [[
+    local first = ...
+    local console = require("omp_term.console")
+    local open = console.open
+    console.open = function(cmd, cwd, here)
+      local result = open(cmd, cwd, here)
+      if cmd[3] == first then
+        held = { "b" }
+      end
+      return result
+    end
+  ]],
+    { a }
+  )
+
+  eq(restore(), {
+    { cmd = { "test-omp", "--resume", a }, cwd = a_cwd },
+    { cmd = { "test-omp", "--resume", c }, cwd = c_cwd },
+  })
+  eq(notes(), "omp: reopened 2 of 3 sessions, 1 still running")
+  eq(#child.api.nvim_list_wins(), 2)
 end
 
 T["a session that does not start keeps the window of the previous one"] = function()

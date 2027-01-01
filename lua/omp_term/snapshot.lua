@@ -95,17 +95,36 @@ function M.restore(continue)
     return
   end
   restoring = true
-  local ids = vim.tbl_map(function(s)
-    return s.id
-  end, list)
-  require("omp_term.sessions").lease(ids, function(held, unknown)
-    if not held then
-      restoring = false
-      return vim.notify("omp: could not check which sessions are running; not restoring", vim.log.levels.ERROR)
+  local lease = require("omp_term.sessions").lease
+  local exe = require("omp_term").exe()
+  local opened, running, failed = 0, 0, 0
+  local function finish()
+    restoring = false
+    local parts = { ("omp: reopened %d of %d sessions"):format(opened, #list) }
+    if running > 0 then
+      parts[#parts + 1] = running .. " still running"
     end
-    local exe = require("omp_term").exe()
-    local opened, running, failed = 0, 0, 0
-    for _, s in ipairs(list) do
+    if failed > 0 then
+      parts[#parts + 1] = failed .. " could not be reopened (transcript missing, owner unknown, or omp did not start)"
+    end
+    vim.notify(table.concat(parts, ", "), failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+  end
+
+  local function restore_next(i)
+    local s = list[i]
+    if not s then
+      return finish()
+    end
+    -- Opening a console can wait for a persistent host. Check ownership only after the previous open returns.
+    lease({ s.id }, function(held, unknown)
+      if not held then
+        if i == 1 then
+          restoring = false
+          return vim.notify("omp: could not check which sessions are running; not restoring", vim.log.levels.ERROR)
+        end
+        failed = failed + #list - i + 1
+        return finish()
+      end
       if held[s.id] then
         running = running + 1
       elseif unknown[s.id] or not uv.fs_stat(s.path) then
@@ -128,17 +147,10 @@ function M.restore(continue)
           end
         end
       end
-    end
-    restoring = false
-    local parts = { ("omp: reopened %d of %d sessions"):format(opened, #list) }
-    if running > 0 then
-      parts[#parts + 1] = running .. " still running"
-    end
-    if failed > 0 then
-      parts[#parts + 1] = failed .. " could not be reopened (transcript missing, owner unknown, or omp did not start)"
-    end
-    vim.notify(table.concat(parts, ", "), failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
-  end)
+      restore_next(i + 1)
+    end)
+  end
+  restore_next(1)
 end
 
 return M
