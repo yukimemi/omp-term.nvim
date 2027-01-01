@@ -49,16 +49,36 @@ function M.all()
 end
 
 local function update(id, change)
-  local all = M.all()
-  if not all then
-    -- Writing would lose the notes that could not be read.
-    return vim.notify("omp: note not saved: cannot read " .. state.path(NAME), vim.log.levels.ERROR)
+  local path = state.path(NAME)
+  local lock = path .. ".lock"
+  local locked, lock_err, code
+  local function acquire()
+    locked, lock_err, code = uv.fs_mkdir(lock, 448)
+    return code ~= "EEXIST"
   end
-  local changed = vim.deepcopy(all)
-  local note = changed[id] or {}
-  change(note)
-  changed[id] = next(note) and note or nil
-  local ok, err = state.write(NAME, changed)
+
+  local ok, err = pcall(function()
+    vim.fn.mkdir(vim.fs.dirname(path), "p")
+    if not acquire() then
+      vim.wait(1000, acquire, 10)
+    end
+    assert(locked, code == "EEXIST" and ("notes are locked: " .. lock) or lock_err)
+
+    -- Read from disk only after taking the lock; a preceding writer may have just saved.
+    notes = nil
+    local changed = assert(M.all(), "cannot read " .. path)
+    notes = nil
+    local note = changed[id] or {}
+    change(note)
+    changed[id] = next(note) and note or nil
+    assert(state.write(NAME, changed))
+  end)
+  if locked then
+    local released, release_err = uv.fs_rmdir(lock)
+    if not released then
+      vim.notify("omp: cannot release notes lock: " .. release_err, vim.log.levels.ERROR)
+    end
+  end
   if not ok then
     vim.notify("omp: note not saved: " .. err, vim.log.levels.ERROR)
   end

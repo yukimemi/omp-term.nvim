@@ -565,6 +565,31 @@ T["keeps a mark and a note on a conversation as it moves from History to Running
   eq(sidebar_text():find("★", 1, true), nil)
 end
 
+T["preserves another editor's note when marking a session during its save"] = function()
+  transcript("saved", "Saved history")
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+
+  local state = require("omp_term.state")
+  local file = state.path("notes.json")
+  local lock = file .. ".lock"
+  assert(state.write("notes.json", { saved = { text = "keep" } }))
+  eq(require("omp_term.notes").all().saved.text, "keep")
+  assert(uv.fs_mkdir(lock, 448))
+  vim.schedule(function()
+    assert(state.write("notes.json", { saved = { text = "keep" }, elsewhere = { text = "theirs" } }))
+    assert(uv.fs_rmdir(lock))
+  end)
+
+  press("x")
+  eq(
+    vim.json.decode(table.concat(vim.fn.readfile(file))),
+    { saved = { mark = true, text = "keep" }, elsewhere = { text = "theirs" } }
+  )
+end
+
 T["shows notes of another editor and never overwrites a file it cannot read"] = function()
   transcript("saved", "Saved history")
   vim.cmd.OmpSessions()
@@ -593,6 +618,11 @@ T["shows notes of another editor and never overwrites a file it cannot read"] = 
   eq(errors, 2)
   eq(vim.fn.readfile(file), { "{broken" })
   press("r")
+  eq(errors, 2)
+
+  vim.fn.writefile({ "{}" }, file)
+  press("x")
+  eq(vim.json.decode(table.concat(vim.fn.readfile(file))), { saved = { mark = true } })
   eq(errors, 2)
 end
 
