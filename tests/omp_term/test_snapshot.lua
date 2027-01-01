@@ -163,8 +163,8 @@ T["skips a session claimed while the previous console opens"] = function()
     local first = ...
     local console = require("omp_term.console")
     local open = console.open
-    console.open = function(cmd, cwd, here)
-      local result = open(cmd, cwd, here)
+    console.open = function(cmd, cwd, win)
+      local result = open(cmd, cwd, win)
       if cmd[3] == first then
         held = { "b" }
       end
@@ -180,6 +180,43 @@ T["skips a session claimed while the previous console opens"] = function()
   })
   eq(notes(), "omp: reopened 2 of 3 sessions, 1 still running")
   eq(#child.api.nvim_list_wins(), 2)
+end
+
+T["keeps the restore split when focus moves during a lease check"] = function()
+  run((transcript("a")))
+  run((transcript("b")))
+  child.cmd("OmpSave")
+  boot()
+  local edit_win = child.api.nvim_get_current_win()
+  local edit_buf = child.api.nvim_get_current_buf()
+  child.lua([[
+    local system = vim.system
+    vim.system = function(argv, opts, callback)
+      if argv[1] == "test-omp" and argv[6] == "b" then
+        _G.reply_to_lease = function()
+          system(argv, opts, callback)
+        end
+      else
+        return system(argv, opts, callback)
+      end
+    end
+  ]])
+
+  child.cmd("OmpRestore")
+  assert(vim.wait(2000, function()
+    return child.lua_get("reply_to_lease ~= nil")
+  end, 10))
+  local restore_win = child.api.nvim_get_current_win()
+  child.api.nvim_set_current_win(edit_win)
+  child.lua("reply_to_lease()")
+  assert(vim.wait(2000, function()
+    return notes() == "omp: reopened 2 of 2 sessions"
+  end, 10))
+
+  eq(#child.api.nvim_list_wins(), 2)
+  eq(child.api.nvim_get_current_win(), edit_win)
+  eq(child.api.nvim_win_get_buf(edit_win), edit_buf)
+  eq(child.api.nvim_win_get_buf(restore_win), child.lua_get([[require("omp_term.console").list()[2].buf]]))
 end
 
 T["a session that does not start keeps the window of the previous one"] = function()

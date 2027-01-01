@@ -98,6 +98,7 @@ function M.restore(continue)
   local lease = require("omp_term.sessions").lease
   local exe = require("omp_term").exe()
   local opened, running, failed = 0, 0, 0
+  local win
   local function finish()
     restoring = false
     local parts = { ("omp: reopened %d of %d sessions"):format(opened, #list) }
@@ -136,9 +137,12 @@ function M.restore(continue)
         end
         local stat = uv.fs_stat(s.cwd)
         local cwd = stat and stat.type == "directory" and s.cwd or nil
-        -- The opener runs once; a split per session would not fit on the screen.
-        local ok, c = pcall(require("omp_term.console").open, cmd, cwd, opened > 0)
+        local ok, c = pcall(require("omp_term.console").open, cmd, cwd, win)
         if ok and c then
+          -- Keep using the same split even if focus moves while waiting for the next lease.
+          if not win or not vim.api.nvim_win_is_valid(win) then
+            win = vim.fn.win_findbuf(c.buf)[1]
+          end
           opened = opened + 1
         else
           failed = failed + 1
