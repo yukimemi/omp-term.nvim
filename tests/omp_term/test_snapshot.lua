@@ -51,7 +51,11 @@ local function boot()
       local id = c.terminal_id or vim.api.nvim_get_chan_info(c.job).pty:sub(6):gsub("/", "-")
       local dir = vim.fs.joinpath(agent or vim.env.PI_CODING_AGENT_DIR, "terminal-sessions")
       vim.fn.mkdir(dir, "p")
-      vim.fn.writefile({ root, path }, vim.fs.joinpath(dir, id))
+      local file = vim.fs.joinpath(dir, id)
+      vim.fn.writefile({ root, path }, file)
+      -- Linux stamps files with a coarse clock, which can read a few milliseconds before the console's start.
+      local after = os.time() + 1
+      assert(vim.uv.fs_utime(file, after, after))
     end
   ]],
     { vim.uv.cwd(), root }
