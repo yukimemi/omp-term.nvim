@@ -6,8 +6,8 @@ local console = require("omp_term.console")
 local original_config = vim.deepcopy(omp.config)
 local notify, jobstart = vim.notify, vim.fn.jobstart
 local terminal_cmd = { vim.v.progpath, "--headless", "-u", "NONE" }
-local terminal_job
-local agent_dir = vim.env.PI_CODING_AGENT_DIR
+local terminal_job, note_writer
+local agent_dir, state_home, input = vim.env.PI_CODING_AGENT_DIR, vim.env.XDG_STATE_HOME, vim.ui.input
 local host = package.loaded["omp_term.host"]
 local mock_uv, queued, hosts, ancestry
 local clock, timers, slices, collab, leases, attempts, fail_spawn, root
@@ -77,6 +77,7 @@ local T = test.new_set({
       queued = 0
       root = vim.fn.tempname()
       vim.fn.mkdir(root, "p")
+      vim.env.XDG_STATE_HOME = vim.fs.joinpath(root, "state")
       omp.config = vim.deepcopy(original_config)
       omp.setup({ exe = "test-omp.cmd", sessions_dir = root })
       -- Keep the fake timers out of Neovim's event loop and the test runner.
@@ -154,6 +155,11 @@ local T = test.new_set({
     end,
     post_case = function()
       vim.fn.jobstart = jobstart
+      if note_writer then
+        note_writer:kill(9)
+        note_writer:wait()
+        note_writer = nil
+      end
       if terminal_job then
         vim.fn.jobstop(terminal_job)
         vim.fn.jobwait({ terminal_job }, 1000)
@@ -169,9 +175,11 @@ local T = test.new_set({
         package.loaded[name], package.preload[name] = nil, nil
       end
       package.loaded["omp_term.focus"] = nil
+      package.loaded["omp_term.notes"] = nil
       package.loaded["omp_term.host"] = host
-      vim.notify = notify
+      vim.notify, vim.ui.input = notify, input
       vim.env.PI_CODING_AGENT_DIR = agent_dir
+      vim.env.XDG_STATE_HOME = state_home
       vim.fn.delete(root, "rf")
     end,
   },
@@ -509,6 +517,187 @@ T["merges a wrapped Collab host after its ancestry arrives without duplicating t
   advance(10000)
   finish(collab, response)
   eq(#ancestry, 0)
+end
+
+local function press(key)
+  vim.fn.maparg(key, "n", false, true).callback()
+  flush()
+end
+
+local function answer(text)
+  vim.ui.input = function(opts, callback)
+    callback(text)
+    answer(nil)
+    _G.asked = opts.default
+  end
+end
+
+T["keeps a mark and a note on a conversation as it moves from History to Running"] = function()
+  transcript("waiting", "Waiting session")
+  transcript("other", "Other session")
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  assert(vim.fn.search("^○ Waiting session$", "cw") > 0)
+  press("x")
+  answer("  ask again\non Monday ")
+  press("c")
+  eq(vim.fn.search("^○ ★ Waiting session\\n.*\\n  » ask again$", "cw") > 0, true)
+  eq(sidebar_text():find("○ Other session", 1, true) ~= nil, true)
+
+  -- Another editor shows the same notes: nothing is left in memory.
+  package.loaded["omp_term.notes"] = nil
+  vim.cmd.OmpSessions()
+  package.loaded["omp_term.sidebar"] = nil
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = '{"hosts":[{"instanceId":"one","sessionId":"waiting","cwd":"project","sessionName":"Waiting session","busy":false}]}',
+  })
+  finish(leases, lease_ok)
+  eq(vim.fn.search("^● ★ Waiting session\\n  idle · collab · project\\n  » ask again$", "cw") > 0, true)
+
+  -- Cancelling keeps the note; an empty answer removes it, here from the note's own line.
+  vim.fn.search("^  » ", "cw")
+  press("c")
+  eq(_G.asked, "ask again")
+  eq(sidebar_text():find("» ask again", 1, true) ~= nil, true)
+  answer("")
+  press("c")
+  eq(sidebar_text():find("»", 1, true), nil)
+  eq(api.nvim_get_current_line(), "● ★ Waiting session")
+  press("x")
+  eq(sidebar_text():find("★", 1, true), nil)
+end
+
+local function hold_note_write()
+  local script = vim.fs.joinpath(root, "write_note.lua")
+  local ready = vim.fs.joinpath(root, "writer-ready")
+  local proceed = vim.fs.joinpath(root, "writer-proceed")
+  local worker = [[
+    vim.opt.runtimepath:prepend(vim.uv.cwd())
+    local rename = vim.uv.fs_rename
+    vim.uv.fs_rename = function(...)
+      assert(vim.uv.fs_mkdir(arg[1], 448))
+      assert(vim.wait(5000, function()
+        return vim.uv.fs_stat(arg[2]) ~= nil
+      end, 10))
+      return rename(...)
+    end
+    vim.notify = error
+    require("omp_term.notes").set_text("elsewhere", "theirs")
+  ]]
+  assert(vim.fn.writefile(vim.split(worker, "\n"), script) == 0)
+  note_writer = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "-l", script, ready, proceed })
+  assert(vim.wait(5000, function()
+    return uv.fs_stat(ready) ~= nil or note_writer:is_closing()
+  end, 10))
+  if note_writer:is_closing() then
+    local result = note_writer:wait()
+    note_writer = nil
+    error(result.stderr)
+  end
+  return proceed
+end
+
+T["saves independent changes without waiting for a paused editor"] = function()
+  transcript("saved", "Saved history")
+  transcript("elsewhere", "Other history")
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+
+  local proceed = hold_note_write()
+  vim.wait(1100, function()
+    return false
+  end, 50)
+  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  answer("mine")
+  press("c")
+  eq(sidebar_text():find("» mine", 1, true) ~= nil, true)
+  assert(vim.fn.search("^○ Other history$", "cw") > 0)
+  press("x")
+  eq(sidebar_text():find("★ Other history", 1, true) ~= nil, true)
+  eq(sidebar_text():find("» theirs", 1, true), nil)
+
+  assert(uv.fs_mkdir(proceed, 448))
+  local result = note_writer:wait()
+  note_writer = nil
+  assert(result.code == 0, result.stderr)
+  press("r")
+  eq(vim.fn.search("^○ ★ Other history\\n.*\\n  » theirs$", "cw") > 0, true)
+  eq(vim.fn.search("^○ Saved history\\n.*\\n  » mine$", "cw") > 0, true)
+end
+
+T["can save a note after another editor is killed during its save"] = function()
+  transcript("elsewhere", "Other history")
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  assert(vim.fn.search("^○ Other history$", "cw") > 0)
+  answer("previous")
+  press("c")
+
+  hold_note_write()
+  note_writer:kill(9)
+  local result = note_writer:wait()
+  note_writer = nil
+  eq(result.signal, 9)
+
+  press("r")
+  eq(sidebar_text():find("» previous", 1, true) ~= nil, true)
+  eq(sidebar_text():find("» theirs", 1, true), nil)
+  assert(vim.fn.search("^○ Other history$", "cw") > 0)
+  answer("next")
+  press("c")
+  eq(sidebar_text():find("» next", 1, true) ~= nil, true)
+end
+
+T["never overwrites a note it cannot read and can still change its mark"] = function()
+  transcript("saved", "Saved history")
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  local file = require("omp_term.state").path("notes/" .. vim.fn.sha256("saved") .. ".json")
+  vim.fn.mkdir(vim.fs.dirname(file), "p")
+  vim.fn.writefile({ "{broken" }, file)
+
+  local save_errors = 0
+  vim.notify = function(message, level)
+    eq(level, vim.log.levels.ERROR)
+    if message:find("note not saved", 1, true) then
+      save_errors = save_errors + 1
+    end
+  end
+  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  answer("replacement")
+  press("c")
+  eq(vim.fn.readfile(file), { "{broken" })
+  eq(save_errors, 1)
+  press("x")
+  eq(sidebar_text():find("★ Saved history", 1, true) ~= nil, true)
+  eq(vim.fn.readfile(file), { "{broken" })
+  eq(save_errors, 1)
+end
+
+T["refuses a note on a row without a conversation"] = function()
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = '{"hosts":[{"instanceId":"one","cwd":"project","sessionName":"Unsaved"},{"instanceId":"two","sessionId":"","cwd":"project","sessionName":"Empty"}]}',
+  })
+  local warnings = 0
+  vim.notify = function(_, level)
+    eq(level, vim.log.levels.WARN)
+    warnings = warnings + 1
+  end
+  for _, line in ipairs({ "^● Unsaved$", "^● Empty$", "^Running$" }) do
+    assert(vim.fn.search(line, "cw") > 0)
+    press("x")
+    press("c")
+  end
+  eq(warnings, 6)
+  eq(vim.uv.fs_stat(require("omp_term.state").path("notes")), nil)
 end
 
 T["retries failed ancestry queries but remembers a dead parent while its child remains published"] = function()

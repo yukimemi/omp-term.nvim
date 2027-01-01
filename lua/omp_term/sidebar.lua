@@ -5,6 +5,7 @@ local console = require("omp_term.console")
 local sessions = require("omp_term.sessions")
 local attach = require("omp_term.attach")
 local focus = require("omp_term.focus")
+local notes = require("omp_term.notes")
 local views = {}
 local history = {}
 local leased = {}
@@ -223,8 +224,20 @@ local function project(cwd)
   return sessions.label(vim.fs.basename(vim.fs.normalize(cwd)))
 end
 
+--- The conversation a row stands for, so a note follows it between Running and History.
+local function note_id(entry)
+  local s, collab = entry.session, entry.collab
+  if entry.magi_chat then
+    return "magi:" .. entry.magi_chat.id
+  end
+  -- A Collab guest has a session of its own, but shows the published one.
+  local id = s and (s.collab_parent or s.id) or (collab and collab.sessionId)
+  return type(id) == "string" and id ~= "" and id or nil
+end
+
 local function render(view, list, paths, ids)
   local lines, entries, headings, highlights = {}, {}, {}, {}
+  local note_for = notes.reader()
   local function highlight(line, col, text, group)
     highlights[line] = { col = col, end_col = col + #text, hl_group = group }
   end
@@ -232,11 +245,22 @@ local function render(view, list, paths, ids)
     lines[#lines + 1] = text
     headings[#headings + 1] = #lines - 1
   end
-  local function row(entry, label, detail)
-    lines[#lines + 1] = label
+  local function row(entry, icon, name, detail)
+    local note = note_for(note_id(entry)) or {}
+    if note.mark then
+      highlight(#lines, #icon + 1, "★", "DiagnosticWarn")
+      name = "★ " .. name
+    end
+    lines[#lines + 1] = icon .. " " .. name
     entries[#lines] = entry
     lines[#lines + 1] = "  " .. detail
     entries[#lines] = entry
+    if note.text then
+      local text = "» " .. sessions.label(note.text)
+      highlight(#lines, 2, text, "Special")
+      lines[#lines + 1] = "  " .. text
+      entries[#lines] = entry
+    end
   end
   heading("OMP SESSIONS")
   heading("Running")
@@ -264,7 +288,7 @@ local function render(view, list, paths, ids)
       or (h and "detached")
       or (collab and "collab" or "external")
     highlight(#lines + 1, 2, state, status_hl[state])
-    row(item, "● " .. name, state .. " · " .. visibility .. " · " .. project(s and s.cwd or cwd))
+    row(item, "●", name, state .. " · " .. visibility .. " · " .. project(s and s.cwd or cwd))
   end
   if #list == 0 then
     lines[#lines + 1] = "  (none)"
@@ -288,7 +312,8 @@ local function render(view, list, paths, ids)
           highlight(#lines + 1, 2 + #prefix, chat.status, magi_status_hl[chat.status_kind] or "Comment")
           row(
             { key = "magi-chat:" .. chat.id, magi_chat = chat },
-            "◇ " .. sessions.label(chat.title),
+            "◇",
+            sessions.label(chat.title),
             prefix .. chat.status .. (reason ~= "" and " · " .. reason or "")
           )
         end
@@ -307,11 +332,7 @@ local function render(view, list, paths, ids)
   local count = 0
   for _, s in ipairs(history) do
     if not paths[s.key] and not ids[s.id] then
-      row(
-        { key = s.path, session = s },
-        "○ " .. s.name,
-        project(s.cwd) .. " · " .. os.date("%m-%d %H:%M", s.modified)
-      )
+      row({ key = s.path, session = s }, "○", s.name, project(s.cwd) .. " · " .. os.date("%m-%d %H:%M", s.modified))
       count = count + 1
     end
   end
@@ -827,6 +848,35 @@ local function open_browser(view)
   end
 end
 
+--- Change the note of the row under the cursor.
+---@param change fun(id: string, done: fun())
+local function annotate(view, change)
+  local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+  local id = entry and note_id(entry)
+  if not id then
+    return vim.notify("omp: this row has no saved session to put a note on", vim.log.levels.WARN)
+  end
+  change(id, function()
+    redraw = true
+    request_reconcile(view)
+  end)
+end
+
+local function edit_note(id, done)
+  local note = notes.reader()(id) or {}
+  vim.ui.input({ prompt = "Note: ", default = note.text or "" }, function(text)
+    if text then
+      notes.set_text(id, sessions.label(text))
+      done()
+    end
+  end)
+end
+
+local function toggle_mark(id, done)
+  notes.toggle_mark(id)
+  done()
+end
+
 local function open_row(view)
   local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
   if not entry then
@@ -933,7 +983,8 @@ function M.toggle()
   view = { tab = tab, win = win, buf = buf, origin = origin, entries = {} }
   views[tab] = view
   local function map(key, callback, desc)
-    vim.keymap.set("n", key, callback, { buffer = buf, desc = "omp: " .. desc })
+    -- Do not wait for longer global mappings such as `cs`.
+    vim.keymap.set("n", key, callback, { buffer = buf, nowait = true, desc = "omp: " .. desc })
   end
   map("<CR>", function()
     open_row(view)
@@ -945,6 +996,12 @@ function M.toggle()
     from_sidebar(view)
     require("omp_term").open({}, true)
   end, "new session")
+  map("c", function()
+    annotate(view, edit_note)
+  end, "edit session note")
+  map("x", function()
+    annotate(view, toggle_mark)
+  end, "toggle session mark")
   map("r", function()
     manual_refresh(view)
   end, "refresh sessions")
