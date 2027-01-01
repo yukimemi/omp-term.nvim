@@ -25,6 +25,9 @@ local redraw = true
 local status_pending, manual_poll_view = false, nil
 local backoff = 1
 local published_hosts = {}
+-- instanceId -> status in the last successful poll (nil before the first one), and when a turn was seen to end.
+local statuses, finished = nil, {}
+local jump_pending = false
 local status_hl = {
   ["input required"] = "DiagnosticWarn",
   busy = "DiagnosticInfo",
@@ -47,6 +50,7 @@ local ns = api.nvim_create_namespace("omp_term_sessions")
 local ancestry = {}
 local parents, requested_pids, missing_parents = {}, {}, {}
 local ancestry_pending
+local ancestry_waiters = {}
 
 local function update_status(res)
   published_hosts = {}
@@ -113,6 +117,32 @@ local function status(h)
   return h
       and (h.inputRequired == true and "input required" or (h.busy == true and "busy" or (h.busy == false and "idle" or "unknown")))
     or "unknown"
+end
+
+--- Sessions that began to wait for the user since the last successful poll. The first poll only sets the baseline.
+local function observe()
+  local previous, events = statuses, {}
+  statuses = {}
+  for _, h in ipairs(published_hosts) do
+    local id, state = h.instanceId, status(h)
+    local before = previous and previous[id]
+    statuses[id] = state
+    if state ~= "idle" then
+      finished[id] = nil
+      if state == "input required" and previous and before ~= state then
+        events[#events + 1] = h
+      end
+    elseif before == "busy" or before == "input required" then
+      finished[id] = math.floor(uv.hrtime() / 1e6)
+      events[#events + 1] = h
+    end
+  end
+  for id in pairs(finished) do
+    if not statuses[id] then
+      finished[id] = nil
+    end
+  end
+  return events
 end
 
 local function local_items()
@@ -224,6 +254,21 @@ local function project(cwd)
   return sessions.label(vim.fs.basename(vim.fs.normalize(cwd)))
 end
 
+---@return string name
+---@return string cwd
+local function describe(item)
+  local c, s, h, collab = item.console, item.session, item.host, item.collab
+  local cwd = (c and c.cwd) or (h and h.cwd) or (collab and collab.cwd) or s.cwd
+  local name = s and s.name
+    or (collab and type(collab.sessionName) == "string" and sessions.label(collab.sessionName))
+    or (c and sessions.label(vim.b[c.buf].term_title))
+    or ""
+  if name == "" or name:sub(1, 7) == "term://" then
+    name = project(cwd)
+  end
+  return name, cwd
+end
+
 --- The conversation a row stands for, so a note follows it between Running and History.
 local function note_id(entry)
   local s, collab = entry.session, entry.collab
@@ -275,14 +320,7 @@ local function render(view, list, paths, ids)
         end
       end
     end
-    local cwd = (c and c.cwd) or (h and h.cwd) or (collab and collab.cwd) or s.cwd
-    local name = s and s.name
-      or (collab and type(collab.sessionName) == "string" and sessions.label(collab.sessionName))
-      or (c and sessions.label(vim.b[c.buf].term_title))
-      or ""
-    if name == "" or name:sub(1, 7) == "term://" then
-      name = project(cwd)
-    end
+    local name, cwd = describe(item)
     local state = status(collab)
     local visibility = c and (shown and "shown" or "hidden")
       or (h and "detached")
@@ -403,7 +441,12 @@ local function activate(view)
   end
 end
 
-local reconcile
+local reconcile, attend
+
+--- Keep polling without a visible sidebar or focus, to report sessions that start waiting.
+local function watching()
+  return require("omp_term").config.notify == true
+end
 
 local function request_reconcile(draw_view)
   if draw_view and visible() == draw_view then
@@ -447,12 +490,39 @@ local function resolve_ancestry(view)
         end
         redraw = true
         request_reconcile(view)
+        local waiters = ancestry_waiters
+        ancestry_waiters = {}
+        for _, waiter in ipairs(waiters) do
+          waiter()
+        end
       end)
     end
   )
   if not ok then
     ancestry_pending = false
   end
+end
+
+--- Match the published sessions with this editor's consoles and hosts, with or without a sidebar.
+---@param callback fun(list: table[])
+local function locate(callback)
+  local function match()
+    missing_parents = {}
+    local list = running(local_items())
+    if next(missing_parents) then
+      -- Each poll asks for a pid once, so this ends even if its parents stay unknown.
+      resolve_ancestry()
+      if ancestry_pending then
+        ancestry_waiters[#ancestry_waiters + 1] = match
+        return
+      end
+    end
+    callback(list)
+  end
+  sessions.resolve_active(local_items(), function(result)
+    local_sessions = result or local_sessions
+    match()
+  end)
 end
 
 local function resolve_local(view, items, manual)
@@ -507,11 +577,21 @@ local function poll()
   local function complete(res, finished)
     status_pending = false
     local ok = update_status(res)
+    local events = ok and observe() or {}
+    local jumping = jump_pending
+    jump_pending = false
     backoff = ok and finished - started < SLOW_POLL and 1 or math.min(backoff * 2, 8)
     poll_due = finished + omp.config.sessions_poll_interval * backoff
     local_dirty, redraw = true, true
     request_reconcile(manual_poll_view)
     manual_poll_view = nil
+    if jumping and not ok then
+      vim.notify("omp: could not check which sessions are waiting", vim.log.levels.WARN)
+    elseif jumping or (#events > 0 and watching()) then
+      locate(function(list)
+        attend(list, events, jumping)
+      end)
+    end
   end
   local ok = pcall(vim.system, { omp.exe(), "collab", "list", "--json" }, { text = true, timeout = 5000 }, function(res)
     local finished = now()
@@ -594,11 +674,16 @@ reconcile = function(draw_view)
   if manual_view ~= view then
     manual_view = nil
   end
+  local time = now()
+  if not status_pending and (active or watching()) and poll_due <= time then
+    poll()
+  end
+  if not active then
+    arm(watching() and not status_pending and poll_due or nil)
+  end
   if not view or (not active and not manual_view and view ~= draw_view) then
     return
   end
-
-  local time = now()
   local manual = manual_view ~= nil
   local scope = magi_scope()
   if scope ~= (view.magi and view.magi.scope) then
@@ -608,9 +693,6 @@ reconcile = function(draw_view)
   local magi = view.magi
   if magi and not magi_pending and (magi.action or ((active or manual or draw_view == view) and magi.due <= time)) then
     refresh_magi(view)
-  end
-  if not status_pending and active and poll_due <= time then
-    poll()
   end
   local scan_due = not scanning and not local_pending and (manual or (active and history_due <= time))
   if redraw or scan_due then
@@ -670,7 +752,8 @@ api.nvim_create_autocmd({ "FocusLost", "FocusGained" }, {
   callback = function(ev)
     if ev.event == "FocusLost" then
       activate(nil)
-    elseif next(views) then
+    end
+    if watching() or (ev.event == "FocusGained" and next(views)) then
       request_reconcile()
     end
   end,
@@ -695,6 +778,21 @@ api.nvim_create_autocmd({ "TabEnter", "WinClosed", "BufWinEnter", "BufWinLeave",
   end,
 })
 
+local function current_console()
+  local buf = api.nvim_get_current_buf()
+  return console.get(buf) or console.get(vim.b[buf].omp_console)
+end
+
+api.nvim_create_autocmd({ "BufEnter", "BufLeave" }, {
+  group = group,
+  callback = function()
+    local c = current_console()
+    if c then
+      c.visited = now()
+    end
+  end,
+})
+
 local function from_sidebar(view)
   local origin = view.origin
   if api.nvim_win_is_valid(origin) and api.nvim_win_get_tabpage(origin) == view.tab then
@@ -708,6 +806,79 @@ local function from_sidebar(view)
     end
   end
   api.nvim_set_current_win(view.win)
+end
+
+--- Show a running session in a console.
+local function show(item)
+  local c = item.console
+  if c and (console.get(c.buf) ~= c or not api.nvim_buf_is_valid(c.buf)) then
+    return
+  end
+  local view = visible()
+  if view and api.nvim_get_current_win() == view.win then
+    from_sidebar(view)
+  end
+  if c then
+    console.focus(c)
+  elseif item.host then
+    console.reattach(item.host)
+  else
+    attach.join(item.collab)
+  end
+end
+
+--- The next session waiting for input after the current one, else one that finished and was not looked at since.
+local function next_item(list)
+  local here = current_console()
+  local first = 1
+  for i, item in ipairs(list) do
+    if here and item.console == here then
+      first = i + 1
+    end
+  end
+  local done
+  for i = 0, #list - 1 do
+    local item = list[(first + i - 1) % #list + 1]
+    local c, h = item.console, item.collab
+    if h and not (c and c == here) then
+      if status(h) == "input required" then
+        return item
+      end
+      local ended = finished[h.instanceId]
+      if not done and ended and not (c and c.visited and c.visited >= ended) then
+        done = item
+      end
+    end
+  end
+  return done
+end
+
+attend = function(list, events, jumping)
+  local target = jumping and next_item(list)
+  if target then
+    finished[target.collab.instanceId] = nil
+    show(target)
+  elseif jumping then
+    vim.notify("omp: no other session is waiting", vim.log.levels.INFO)
+  end
+  if not watching() then
+    return
+  end
+  local here = focus.focused and current_console() or nil
+  for _, h in ipairs(events) do
+    for _, item in ipairs(list) do
+      if item.collab and item.collab.instanceId == h.instanceId then
+        if item ~= target and not (here and item.console == here) then
+          local input = status(h) == "input required"
+          vim.notify(
+            ("omp: %s %s"):format(describe(item), input and "needs your input" or "finished"),
+            input and vim.log.levels.WARN or vim.log.levels.INFO
+          )
+        end
+        break
+      end
+    end
+  end
 end
 
 local function reset_window_options()
@@ -893,18 +1064,8 @@ local function open_row(view)
       view.magi.action = "more"
       request_reconcile(view)
     end
-  elseif entry.console then
-    local c = entry.console
-    if console.get(c.buf) == c and api.nvim_buf_is_valid(c.buf) then
-      from_sidebar(view)
-      console.focus(c)
-    end
-  elseif entry.host then
-    from_sidebar(view)
-    console.reattach(entry.host)
-  elseif entry.collab then
-    from_sidebar(view)
-    attach.join(entry.collab)
+  elseif entry.console or entry.host or entry.collab then
+    show(entry)
   elseif entry.external then
     open_external(view, entry)
   else
@@ -1008,6 +1169,19 @@ function M.toggle()
   map("q", M.toggle, "close sessions")
   local_dirty, redraw = true, true
   reconcile(view)
+end
+
+--- Jump to the next session waiting for the user.
+function M.next_waiting()
+  jump_pending = true
+  if not status_pending then
+    poll()
+  end
+end
+
+--- Start polling for notifications.
+function M.watch()
+  request_reconcile()
 end
 
 function M.changed()

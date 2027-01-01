@@ -18,6 +18,7 @@ local M = {}
 ---@field size integer[]? terminal width and height last sent to `host`
 ---@field window_layout integer[]? window IDs, widths, and heights at the last PTY size check on Windows
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
+---@field visited integer? when the cursor last entered or left the console or its prompt, in ms
 ---@type table<integer, OmpConsole>
 local consoles = {}
 local last_buf

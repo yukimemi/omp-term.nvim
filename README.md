@@ -45,7 +45,7 @@ to change the defaults below.
 Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpRepo", "OmpToggle", "OmpSwitch", "OmpSessions", "OmpPrompt", "OmpSend", "OmpAttach", "OmpSave", "OmpRestore" } }
+{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpRepo", "OmpToggle", "OmpSwitch", "OmpSessions", "OmpNext", "OmpPrompt", "OmpSend", "OmpAttach", "OmpSave", "OmpRestore" } }
 ```
 
 ## Commands
@@ -56,6 +56,7 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | `:OmpRepo [args]` | Pick a git repo under `repo_root` with `vim.ui.select` and start a new omp there. Tab-completes CLI flags |
 | `:OmpSwitch` | Pick one of several omp consoles and focus it (also reopens a hidden one) |
 | `:OmpSessions` | Toggle a sidebar of running consoles and saved sessions across projects |
+| `:OmpNext` | Jump to the next session waiting for you (see Waiting sessions) |
 | `:OmpToggle` | Show or hide the console |
 | `:OmpPrompt` | Open the prompt buffer under the console |
 | `:OmpHistory` | Open a read-only plain-text snapshot of the complete terminal scrollback for searching and yanking |
@@ -135,6 +136,20 @@ check the conversation before retrying: the draft is kept and never resent autom
 
 Press `gx` on a Magi row or in its transcript to open that conversation in Magi Web. On a link in the transcript, `gx`
 opens the link instead. Use `:OmpChatBrowser` without keymaps.
+
+## Waiting sessions
+
+`:OmpNext` jumps to the next session that shows `input required`, and cycles through them when run again. If there is
+none, it goes to a session that finished its turn and that you have not looked at since. It focuses the session's
+console, reattaches a detached session, or joins a session running elsewhere through Collab.
+
+With `notify = true`, `vim.notify` tells you when a session starts waiting for input (`WARN`) or finishes its turn
+(`INFO`). This covers every published session, not only the consoles of this editor, except the one under the cursor.
+It polls `omp collab list` every `sessions_poll_interval` once the plugin is loaded, even while the sidebar is closed or
+Neovim has no focus. A notification can come that much later, and a turn shorter than the interval can be missed.
+Without `notify`, finished turns are only noticed while the sidebar is open or by `:OmpNext` itself.
+
+Both need sessions published through Collab: `omp config set collab.autoStart control`.
 
 ## Prompt buffer
 
@@ -268,6 +283,7 @@ require("omp_term").setup({
   sessions_dir = nil,         -- default: omp's active profile session directory
   sessions_limit = 100,       -- most recent saved sessions shown in the sidebar
   sessions_poll_interval = 10000, -- Collab polling interval in ms; positive integer (invalid values warn and use 10000)
+  notify = false,             -- true notifies when a session waits for input or finishes (see Waiting sessions)
   deck = false,               -- true discovers local omp-deck listeners for Direct chat
   deck_url = nil,             -- optional explicit URL, overriding local discovery
   magi = false,               -- true discovers Magi web chats in the active local MAGI_HOME
@@ -295,6 +311,7 @@ omp.attach()
 omp.detach()                -- close the console, keep omp running (persistent = true)
 omp.reattach()              -- pick a detached session and show it again
 omp.sessions()               -- toggle the session sidebar
+omp.next()                  -- jump to the next session waiting for you
 ```
 
 ## License

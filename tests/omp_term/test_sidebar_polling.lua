@@ -3,6 +3,8 @@ local eq = test.expect.equality
 local api, uv = vim.api, vim.uv
 local omp = require("omp_term")
 local console = require("omp_term.console")
+local attach = require("omp_term.attach")
+local join, reattach = attach.join, console.reattach
 local original_config = vim.deepcopy(omp.config)
 local notify, jobstart = vim.notify, vim.fn.jobstart
 local terminal_cmd = { vim.v.progpath, "--headless", "-u", "NONE" }
@@ -178,6 +180,7 @@ local T = test.new_set({
       package.loaded["omp_term.notes"] = nil
       package.loaded["omp_term.host"] = host
       vim.notify, vim.ui.input = notify, input
+      attach.join, console.reattach = join, reattach
       vim.env.PI_CODING_AGENT_DIR = agent_dir
       vim.env.XDG_STATE_HOME = state_home
       vim.fn.delete(root, "rf")
@@ -724,6 +727,146 @@ T["retries failed ancestry queries but remembers a dead parent while its child r
   finish(ancestry, { code = 0, stdout = '{"103":101}' })
   eq(sidebar_text():find("unknown · collab", 1, true), nil)
   eq(sidebar_text():find("● Other host\n  unknown · detached", 1, true) ~= nil, true)
+end
+
+--- Answer the poll in flight: name -> "busy", "idle" or "input", in the given order.
+local function publish(...)
+  local list = {}
+  for _, s in ipairs({ ... }) do
+    list[#list + 1] = {
+      instanceId = s[1],
+      sessionName = s[1],
+      cwd = root,
+      pid = s[3],
+      busy = s[2] == "busy",
+      inputRequired = s[2] == "input",
+    }
+  end
+  finish(collab, { code = 0, stdout = vim.json.encode({ hosts = list }) })
+end
+
+--- Record notifications and the sessions opened from outside this editor.
+local function record()
+  local log = {}
+  vim.notify = function(message)
+    log[#log + 1] = message
+  end
+  attach.join = function(h)
+    log[#log + 1] = "join " .. h.instanceId
+  end
+  console.reattach = function(h)
+    log[#log + 1] = "reattach " .. h.id
+  end
+  return function(expected)
+    eq(log, expected)
+    for i = #log, 1, -1 do
+      log[i] = nil
+    end
+  end
+end
+
+T["notifies once per change without a sidebar or focus, and only when enabled"] = function()
+  local expect = record()
+  omp.setup({ notify = true })
+  flush()
+  focus(false)
+  eq(attempts, 1)
+  publish({ "a", "busy" }, { "b", "idle" }, { "c", "input" })
+  expect({})
+  advance(10000)
+  publish({ "a", "input" }, { "b", "busy" }, { "c", "input" }, { "new", "input" })
+  expect({ "omp: a needs your input", "omp: new needs your input" })
+  advance(10000)
+  finish(collab, { code = 1 })
+  advance(20000)
+  eq(attempts, 4)
+  publish({ "a", "busy" }, { "b", "idle" }, { "c", "idle" })
+  expect({ "omp: b finished", "omp: c finished" })
+  advance(10000)
+  publish({ "a", "busy" }, { "b", "idle" }, { "c", "idle" })
+  expect({})
+
+  omp.setup({ notify = false })
+  advance(30000)
+  eq({ attempts, timers[1].due }, { 5, nil })
+end
+
+T["keeps quiet about the console under the cursor and jumps to input before finished sessions"] = function()
+  local c = assert(console.open(terminal_cmd, root))
+  terminal_job = c.job
+  vim.cmd("stopinsert")
+  local pid = vim.fn.jobpid(c.job)
+  hosts[1] = { id = "host", pid = 101, cwd = root, cmd = {} }
+  local expect = record()
+  omp.setup({ notify = true })
+  flush()
+  publish({ "here", "busy", pid }, { "detached", "busy", 101 }, { "far", "busy" })
+  advance(10000)
+  publish({ "here", "input", pid }, { "detached", "idle", 101 }, { "far", "input" })
+  expect({ "omp: detached finished", "omp: far needs your input" })
+
+  vim.cmd.OmpNext()
+  publish({ "here", "input", pid }, { "detached", "idle", 101 }, { "far", "input" })
+  expect({ "join far" })
+  for _, expected in ipairs({ "reattach host", "omp: no other session is waiting" }) do
+    vim.cmd.OmpNext()
+    publish({ "here", "input", pid }, { "detached", "idle", 101 }, { "far", "busy" })
+    expect({ expected })
+  end
+
+  vim.cmd.enew()
+  vim.cmd.OmpNext()
+  publish({ "here", "input", pid }, { "detached", "input", 101 }, { "far", "busy" })
+  eq(api.nvim_get_current_buf(), c.buf)
+  expect({ "omp: detached needs your input" })
+  vim.cmd.OmpNext()
+  publish({ "here", "input", pid }, { "detached", "input", 101 }, { "far", "busy" })
+  expect({ "reattach host" })
+end
+
+T["offers a finished console until it is looked at, with notifications off"] = function()
+  local c = assert(console.open(terminal_cmd, root))
+  terminal_job = c.job
+  vim.cmd("stopinsert | enew")
+  local pid = vim.fn.jobpid(c.job)
+  local expect = record()
+  local function next_when(state)
+    clock = clock + 1000
+    vim.cmd.OmpNext()
+    publish({ "one", state, pid })
+  end
+  next_when("busy")
+  expect({ "omp: no other session is waiting" })
+  next_when("idle")
+  eq(api.nvim_get_current_buf(), c.buf)
+  vim.cmd.enew()
+
+  next_when("busy")
+  clock = clock + 10000
+  vim.cmd.OmpSessions()
+  flush()
+  publish({ "one", "idle", pid })
+  vim.cmd.OmpSessions()
+  clock = clock + 1000
+  vim.cmd.buffer(c.buf)
+  vim.cmd.enew()
+  expect({ "omp: no other session is waiting" })
+  next_when("idle")
+  eq(api.nvim_get_current_buf() ~= c.buf, true)
+  expect({ "omp: no other session is waiting" })
+end
+
+T["waits for ancestry instead of joining its own detached session, and reports a failed check"] = function()
+  hosts[1] = { id = "legacy", pid = 101, cwd = root, cmd = {} }
+  local expect = record()
+  vim.cmd.OmpNext()
+  publish({ "one", "input", 103 })
+  expect({})
+  finish(ancestry, { code = 0, stdout = '{"103":102,"102":101}' })
+  expect({ "reattach legacy" })
+  vim.cmd.OmpNext()
+  finish(collab, { code = 1 })
+  expect({ "omp: could not check which sessions are waiting" })
 end
 
 return T

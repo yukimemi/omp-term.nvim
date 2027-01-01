@@ -86,6 +86,10 @@ vim.api.nvim_create_user_command("OmpSessions", function()
   require("omp_term").sessions()
 end, { desc = "Toggle the omp session sidebar" })
 
+vim.api.nvim_create_user_command("OmpNext", function()
+  require("omp_term").next()
+end, { desc = "Jump to the next omp session waiting for you" })
+
 vim.api.nvim_create_user_command("OmpAttach", function()
   require("omp_term").attach()
 end, { desc = "Join a running omp session published by `omp collab`" })
