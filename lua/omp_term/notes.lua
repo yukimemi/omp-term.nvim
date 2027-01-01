@@ -50,19 +50,21 @@ end
 
 local function update(id, change)
   local path = state.path(NAME)
-  local lock = path .. ".lock"
-  local locked, lock_err, code
-  local function acquire()
-    locked, lock_err, code = uv.fs_mkdir(lock, 448)
-    return code ~= "EEXIST"
-  end
-
+  -- Use a new name so an abandoned .lock directory cannot block the OS lock.
+  local lock = path .. ".lockfile"
+  local release, lock_err
   local ok, err = pcall(function()
+    local try_lock = require("omp_term.notes_lock")
+    local function acquire()
+      release, lock_err = try_lock(lock)
+      return release ~= false
+    end
+
     vim.fn.mkdir(vim.fs.dirname(path), "p")
     if not acquire() then
       vim.wait(1000, acquire, 10)
     end
-    assert(locked, code == "EEXIST" and ("notes are locked: " .. lock) or lock_err)
+    assert(release, lock_err or ("notes are locked: " .. lock))
 
     -- Read from disk only after taking the lock; a preceding writer may have just saved.
     notes = nil
@@ -73,8 +75,8 @@ local function update(id, change)
     changed[id] = next(note) and note or nil
     assert(state.write(NAME, changed))
   end)
-  if locked then
-    local released, release_err = uv.fs_rmdir(lock)
+  if release then
+    local released, release_err = release()
     if not released then
       vim.notify("omp: cannot release notes lock: " .. release_err, vim.log.levels.ERROR)
     end

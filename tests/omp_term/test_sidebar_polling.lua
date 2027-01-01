@@ -6,7 +6,7 @@ local console = require("omp_term.console")
 local original_config = vim.deepcopy(omp.config)
 local notify, jobstart = vim.notify, vim.fn.jobstart
 local terminal_cmd = { vim.v.progpath, "--headless", "-u", "NONE" }
-local terminal_job
+local terminal_job, note_writer
 local agent_dir, state_home, input = vim.env.PI_CODING_AGENT_DIR, vim.env.XDG_STATE_HOME, vim.ui.input
 local host = package.loaded["omp_term.host"]
 local mock_uv, queued, hosts, ancestry
@@ -155,6 +155,11 @@ local T = test.new_set({
     end,
     post_case = function()
       vim.fn.jobstart = jobstart
+      if note_writer then
+        note_writer:kill(9)
+        note_writer:wait()
+        note_writer = nil
+      end
       if terminal_job then
         vim.fn.jobstop(terminal_job)
         vim.fn.jobwait({ terminal_job }, 1000)
@@ -565,6 +570,35 @@ T["keeps a mark and a note on a conversation as it moves from History to Running
   eq(sidebar_text():find("★", 1, true), nil)
 end
 
+local function hold_note_write()
+  local script = vim.fs.joinpath(root, "write_note.lua")
+  local ready = vim.fs.joinpath(root, "writer-ready")
+  local proceed = vim.fs.joinpath(root, "writer-proceed")
+  local worker = [[
+    vim.opt.runtimepath:prepend(vim.uv.cwd())
+    local state = require("omp_term.state")
+    local write = state.write
+    state.write = function(...)
+      assert(vim.uv.fs_mkdir(arg[1], 448))
+      assert(vim.wait(5000, function()
+        return vim.uv.fs_stat(arg[2]) ~= nil
+      end, 10))
+      return write(...)
+    end
+    vim.notify = error
+    require("omp_term.notes").set_text("elsewhere", "theirs")
+  ]]
+  assert(vim.fn.writefile(vim.split(worker, "\n"), script) == 0)
+  note_writer = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "-l", script, ready, proceed })
+  assert(vim.wait(5000, function()
+    return uv.fs_stat(ready) ~= nil or note_writer:is_closing()
+  end, 10))
+  if note_writer:is_closing() then
+    error(note_writer:wait().stderr)
+  end
+  return proceed
+end
+
 T["preserves another editor's note when marking a session during its save"] = function()
   transcript("saved", "Saved history")
   vim.cmd.OmpSessions()
@@ -574,20 +608,42 @@ T["preserves another editor's note when marking a session during its save"] = fu
 
   local state = require("omp_term.state")
   local file = state.path("notes.json")
-  local lock = file .. ".lock"
   assert(state.write("notes.json", { saved = { text = "keep" } }))
   eq(require("omp_term.notes").all().saved.text, "keep")
-  assert(uv.fs_mkdir(lock, 448))
+  local proceed = hold_note_write()
   vim.schedule(function()
-    assert(state.write("notes.json", { saved = { text = "keep" }, elsewhere = { text = "theirs" } }))
-    assert(uv.fs_rmdir(lock))
+    assert(uv.fs_mkdir(proceed, 448))
   end)
 
   press("x")
+  local result = note_writer:wait()
+  note_writer = nil
+  assert(result.code == 0, result.stderr)
   eq(
     vim.json.decode(table.concat(vim.fn.readfile(file))),
     { saved = { mark = true, text = "keep" }, elsewhere = { text = "theirs" } }
   )
+end
+
+T["can mark a session after another editor is killed during a save"] = function()
+  transcript("saved", "Saved history")
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+
+  local state = require("omp_term.state")
+  local file = state.path("notes.json")
+  assert(state.write("notes.json", { saved = { text = "keep" } }))
+  assert(uv.fs_mkdir(file .. ".lock", 448))
+  hold_note_write()
+  note_writer:kill(9)
+  local result = note_writer:wait()
+  note_writer = nil
+  eq(result.signal, 9)
+
+  press("x")
+  eq(vim.json.decode(table.concat(vim.fn.readfile(file))), { saved = { mark = true, text = "keep" } })
 end
 
 T["shows notes of another editor and never overwrites a file it cannot read"] = function()
