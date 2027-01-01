@@ -2,6 +2,8 @@
 local M = {}
 local uv = vim.uv
 local restoring = false
+-- Seconds omp may take from its start until it holds the lease of its session.
+local STARTUP = 60
 
 ---@class OmpSavedSession
 ---@field id string
@@ -127,8 +129,11 @@ local function running_session(saved)
       attached[c.host.id] = true
     end
   end
+  -- Past its startup a host is running only if the lease says so: a registration left behind by a reboot looks
+  -- alive once another process gets its PID.
+  local recent = os.time() - STARTUP
   for _, host in ipairs(require("omp_term.host").list()) do
-    if not attached[host.id] and matches(host) then
+    if not attached[host.id] and (host.started or 0) >= recent and matches(host) then
       return true
     end
   end
@@ -149,7 +154,7 @@ function M.restore(continue)
   local sessions = require("omp_term.sessions")
   local exe = require("omp_term").exe()
   local opened, running, failed = 0, 0, 0
-  local win
+  local win, last_buf
   local function finish()
     restoring = false
     local parts = { ("omp: reopened %d of %d sessions"):format(opened, #list) }
@@ -191,12 +196,14 @@ function M.restore(continue)
         end
         local stat = uv.fs_stat(s.cwd)
         local cwd = stat and stat.type == "directory" and s.cwd or nil
+        -- Keep using the same split even if focus moves while waiting for the next lease, unless the user has
+        -- opened something else in it.
+        if win and not (vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == last_buf) then
+          win = nil
+        end
         local ok, c = pcall(require("omp_term.console").open, cmd, cwd, win)
         if ok and c then
-          -- Keep using the same split even if focus moves while waiting for the next lease.
-          if not win or not vim.api.nvim_win_is_valid(win) then
-            win = vim.fn.win_findbuf(c.buf)[1]
-          end
+          win, last_buf = vim.fn.win_findbuf(c.buf)[1], c.buf
           opened = opened + 1
         else
           failed = failed + 1

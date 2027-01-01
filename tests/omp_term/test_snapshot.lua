@@ -229,6 +229,27 @@ T["keeps the restore split when focus moves during a lease check"] = function()
   eq(child.api.nvim_win_get_buf(restore_win), child.lua_get([[require("omp_term.console").list()[2].buf]]))
 end
 
+T["does not replace a file opened in the restore split"] = function()
+  run((transcript("a")))
+  run((transcript("b")))
+  child.cmd("OmpSave")
+  boot()
+  child.lua([[
+    local system = vim.system
+    vim.system = function(argv, opts, callback)
+      if argv[1] == "test-omp" and argv[6] == "b" then
+        vim.cmd("enew")
+        _G.edited = { win = vim.api.nvim_get_current_win(), buf = vim.api.nvim_get_current_buf() }
+      end
+      return system(argv, opts, callback)
+    end
+  ]])
+  eq(#restore(), 2)
+  local edited = child.lua_get("edited")
+  eq(child.api.nvim_win_get_buf(edited.win), edited.buf)
+  eq(#child.api.nvim_list_wins(), 3)
+end
+
 T["a session that does not start keeps the window of the previous one"] = function()
   local a = transcript("a")
   local b = transcript("b")
@@ -286,18 +307,22 @@ T["does not reopen sessions whose registered hosts are starting without a local 
     local path = ...
     local dir = vim.fs.joinpath(vim.fn.stdpath("state"), "omp-term", "hosts")
     vim.fn.mkdir(dir, "p")
-    function _G.register_starting_host(flag)
-      local info = { id = "starting", pid = vim.fn.getpid(), cmd = { "test-omp", flag, path } }
+    function _G.register_host(flag, age)
+      local started = os.time() - age
+      local info = { id = "starting", pid = vim.fn.getpid(), started = started, cmd = { "test-omp", flag, path } }
       vim.fn.writefile({ vim.json.encode(info) }, vim.fs.joinpath(dir, "starting.json"))
     end
   ]],
     { a }
   )
   for _, flag in ipairs({ "--resume", "--restore" }) do
-    child.lua("register_starting_host(...)", { flag })
+    child.lua("register_host(...)", { flag, 0 })
     eq(restore(), {})
     eq(notes(), "omp: reopened 0 of 1 sessions, 1 still running")
   end
+  -- Left behind by a reboot, with its PID now belonging to another process.
+  child.lua("register_host(...)", { "--resume", 3600 })
+  eq(restore()[1].cmd, { "test-omp", "--resume", a })
 end
 
 T["does not start a transcript under another session's lease result"] = function()
