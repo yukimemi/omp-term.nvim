@@ -432,6 +432,21 @@ function M.terminal_env()
   return env, "apple-" .. id
 end
 
+--- omp profile a console was started with.
+---@param c { cmd: string[] }
+---@return string?
+function M.profile(c)
+  for i, arg in ipairs(c.cmd) do
+    if arg == "--" then
+      return nil
+    elseif arg == "--profile" then
+      return c.cmd[i + 1]
+    elseif arg:match("^--profile=") then
+      return arg:sub(11)
+    end
+  end
+end
+
 local function breadcrumb(c)
   local id = c.terminal_id
   if not id then
@@ -441,17 +456,7 @@ local function breadcrumb(c)
     end
     id = pty:sub(6):gsub("/", "-")
   end
-  local profile
-  for i, arg in ipairs(c.cmd) do
-    if arg == "--" then
-      break
-    elseif arg == "--profile" then
-      profile = c.cmd[i + 1]
-    elseif arg:match("^--profile=") then
-      profile = arg:sub(11)
-    end
-  end
-  return vim.fs.joinpath(storage("state", profile), id)
+  return vim.fs.joinpath(storage("state", M.profile(c)), id)
 end
 
 local function active(c, fs)

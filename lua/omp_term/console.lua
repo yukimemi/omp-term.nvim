@@ -351,13 +351,17 @@ local function ensure_autocmds()
   })
 end
 
-local function open_window(buf)
+---@param buf integer?
+---@param here boolean? use the current window instead of running the opener
+local function open_window(buf, here)
   local owner = consoles[vim.api.nvim_get_current_buf()] or consoles[vim.b.omp_console]
   local owner_win = owner and M.win_of(owner.buf)
   if owner_win then
     vim.api.nvim_set_current_win(owner_win)
   end
-  require("omp_term").open_window()
+  if not here then
+    require("omp_term").open_window()
+  end
   local win = vim.api.nvim_get_current_win()
   buf = buf or vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(win, buf)
@@ -447,11 +451,12 @@ local function register(c)
   vim.cmd("startinsert")
 end
 
----@param o { cwd: string, cmd: string[], env: table<string, string>?, terminal_id: string? }
+---@param o { cwd: string, cmd: string[], env: table<string, string>?, terminal_id: string?, here: boolean? }
 ---@return OmpConsole?
 local function start(o)
   ensure_autocmds()
-  local win, buf = open_window()
+  local previous = vim.api.nvim_get_current_buf()
+  local win, buf = open_window(nil, o.here)
   local started_sec, started_usec = vim.uv.gettimeofday()
   local ok, job = pcall(function()
     local id
@@ -470,7 +475,11 @@ local function start(o)
     return id
   end)
   if not ok or job <= 0 then
-    pcall(vim.api.nvim_win_close, win, true)
+    if o.here then
+      vim.api.nvim_win_set_buf(win, previous)
+    else
+      pcall(vim.api.nvim_win_close, win, true)
+    end
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     vim.notify("omp: failed to start `" .. table.concat(o.cmd, " ") .. "`: " .. tostring(job), vim.log.levels.ERROR)
     return nil
@@ -490,12 +499,13 @@ end
 
 ---@param cmd string[]
 ---@param cwd string? working directory for omp; default Neovim's cwd
+---@param here boolean? use the current window instead of running the opener
 ---@return OmpConsole?
-function M.open(cmd, cwd)
+function M.open(cmd, cwd, here)
   cwd = cwd or vim.uv.cwd() or "."
   local terminal_env, terminal_id = require("omp_term.sessions").terminal_env()
   if not cfg().persistent then
-    return start({ cwd = cwd, cmd = cmd, env = terminal_env, terminal_id = terminal_id })
+    return start({ cwd = cwd, cmd = cmd, env = terminal_env, terminal_id = terminal_id, here = here })
   end
   -- The console window does not exist yet; the current one is the best guess at its size.
   local size = { vim.api.nvim_win_get_width(0), vim.api.nvim_win_get_height(0) }
@@ -504,7 +514,7 @@ function M.open(cmd, cwd)
     vim.notify("omp: failed to start `" .. table.concat(cmd, " ") .. "`: " .. tostring(err), vim.log.levels.ERROR)
     return nil
   end
-  return M.reattach(host)
+  return M.reattach(host, here)
 end
 
 --- A host that dies without saying so (killed, crashed) only shows as a closed RPC channel.
@@ -562,8 +572,9 @@ end
 
 --- Replay a running host's output, or join an older host through Collab if published.
 ---@param host OmpHost
+---@param here boolean? use the current window instead of running the opener
 ---@return OmpConsole?
-function M.reattach(host)
+function M.reattach(host, here)
   ensure_autocmds()
   local rpc = require("omp_term.host").connect(host)
   if not rpc then
@@ -673,7 +684,7 @@ function M.reattach(host)
     }
     -- Like `term://` names, minus the scheme Neovim would start a new process for on `:edit`.
     pcall(vim.api.nvim_buf_set_name, buf, ("omp://%s//%s"):format(host.cwd, host.id))
-    open_window(buf)
+    open_window(buf, here)
   end)
   if float and vim.api.nvim_win_is_valid(float) then
     vim.api.nvim_win_close(float, true)

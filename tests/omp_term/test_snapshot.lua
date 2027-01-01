@@ -1,0 +1,195 @@
+local test = require("mini.test")
+local eq = test.expect.equality
+local child = test.new_child_neovim()
+local root
+
+--- A fresh editor sharing only the files on disk with the previous one, like after a reboot.
+local function boot()
+  child.restart()
+  child.lua(
+    [[
+    local repo, root = ...
+    vim.opt.runtimepath:prepend(repo)
+    vim.env.XDG_STATE_HOME = vim.fs.joinpath(root, "state")
+    vim.env.PI_CODING_AGENT_DIR = vim.fs.joinpath(root, "agent")
+    vim.env.PI_CONFIG_DIR = nil
+    vim.env.OMP_PROFILE = nil
+    vim.env.PI_PROFILE = nil
+    vim.cmd("runtime plugin/omp_term.lua")
+    -- The default opener splits, so a split per restored session would show.
+    require("omp_term").setup({ exe = "test-omp", checktime = false })
+
+    _G.started, _G.notes, _G.held, _G.unknown, _G.broken = {}, {}, {}, {}, nil
+    vim.notify = function(message)
+      notes[#notes + 1] = message
+    end
+    local system, jobstart = vim.system, vim.fn.jobstart
+    vim.system = function(argv, opts, callback)
+      if argv[1] ~= "test-omp" then
+        return system(argv, opts, callback)
+      end
+      _G.leased = vim.list_slice(argv, 6)
+      callback({ code = lease_fails and 1 or 0, stdout = vim.json.encode({ held = held, unknown = unknown }) })
+    end
+    vim.fn.jobstart = function(cmd, opts)
+      started[#started + 1] = { cmd = cmd, cwd = vim.fs.normalize(opts.cwd) }
+      if broken and vim.tbl_contains(cmd, broken) then
+        error("cannot start")
+      end
+      return jobstart({ vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE" }, opts)
+    end
+
+    -- Start a console and leave the breadcrumb omp would write for it.
+    function _G.run(path, args, agent)
+      local c = assert(require("omp_term").open(args or {}, true))
+      local id = c.terminal_id or vim.api.nvim_get_chan_info(c.job).pty:sub(6):gsub("/", "-")
+      local dir = vim.fs.joinpath(agent or vim.env.PI_CODING_AGENT_DIR, "terminal-sessions")
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ root, path }, vim.fs.joinpath(dir, id))
+    end
+  ]],
+    { vim.uv.cwd(), root }
+  )
+end
+
+local function transcript(id, header)
+  local cwd = vim.fs.joinpath(root, "cwd-" .. id)
+  vim.fn.mkdir(cwd, "p")
+  local dir = vim.fs.joinpath(root, header and "collab" or "sessions")
+  vim.fn.mkdir(dir, "p")
+  local path = vim.fs.joinpath(dir, "date_" .. id .. ".jsonl")
+  local first = vim.tbl_extend("force", { type = "session", id = id, cwd = cwd }, header or {})
+  vim.fn.writefile({ vim.json.encode(first), '{"type":"message"}' }, path)
+  return path, cwd
+end
+
+local function run(path, args)
+  child.lua("run(...)", { path, args })
+end
+
+local function notes()
+  return child.lua_get("table.concat(notes, '\\n')")
+end
+
+local function restore(command)
+  child.lua("started, notes = {}, {}")
+  child.cmd(command or "OmpRestore")
+  assert(vim.wait(2000, function()
+    return child.lua_get("#notes") > 0 and child.lua_get("notes[#notes]:find('omp: ') ~= nil")
+  end, 10))
+  return child.lua_get("started")
+end
+
+local T = test.new_set({
+  hooks = {
+    pre_case = function()
+      root = vim.fs.normalize(vim.fn.tempname())
+      vim.fn.mkdir(root, "p")
+      boot()
+    end,
+    post_case = function()
+      child.stop()
+      vim.fn.delete(root, "rf")
+    end,
+  },
+})
+
+T["reopens every saved session in one window after a restart"] = function()
+  local a, a_cwd = transcript("a")
+  local b, b_cwd = transcript("b")
+  local c, c_cwd = transcript("c")
+  run(a)
+  run(b)
+  run(c)
+  child.cmd("OmpSave")
+  eq(notes(), "omp: saved 3 running sessions")
+
+  boot()
+  local started = restore()
+  eq(started, {
+    { cmd = { "test-omp", "--resume", a }, cwd = a_cwd },
+    { cmd = { "test-omp", "--resume", b }, cwd = b_cwd },
+    { cmd = { "test-omp", "--resume", c }, cwd = c_cwd },
+  })
+  eq(child.lua_get("leased"), { "a", "b", "c" })
+  eq(notes(), "omp: reopened 3 of 3 sessions")
+  eq(#child.api.nvim_list_wins(), 2)
+  eq(child.lua_get([[#require("omp_term.console").list()]]), 3)
+  eq(child.lua_get([[require("omp_term.console").list()[3].buf]]), child.api.nvim_get_current_buf())
+
+  boot()
+  eq(restore("OmpRestore!")[1].cmd, { "test-omp", "--restore", a })
+end
+
+T["leaves running sessions alone and reports missing transcripts"] = function()
+  local a = transcript("a")
+  local b = transcript("b")
+  local c = transcript("c")
+  local d = transcript("d")
+  for _, path in ipairs({ a, b, c, d }) do
+    run(path)
+  end
+  child.cmd("OmpSave")
+  boot()
+  vim.fn.delete(b)
+  child.lua("held, unknown = { 'a' }, { 'c' }")
+  local started = restore()
+  eq(#started, 1)
+  eq(started[1].cmd, { "test-omp", "--resume", d })
+  assert(notes():find("reopened 1 of 4 sessions, 1 still running, 2 could not", 1, true), notes())
+
+  boot()
+  child.lua("lease_fails = true")
+  eq(restore(), {})
+  assert(notes():find("not restoring", 1, true), notes())
+end
+
+T["a session that does not start keeps the window of the previous one"] = function()
+  local a = transcript("a")
+  local b = transcript("b")
+  run(a)
+  run(b)
+  child.cmd("OmpSave")
+  boot()
+  child.lua("broken = ...", { b })
+  eq(#restore(), 2)
+  eq(#child.api.nvim_list_wins(), 2)
+  eq(child.lua_get([[require("omp_term.console").list()[1].buf]]), child.api.nvim_get_current_buf())
+end
+
+T["skips what cannot be resumed and never replaces the list with an empty one"] = function()
+  child.cmd("OmpRestore")
+  assert(notes():find("no saved sessions", 1, true), notes())
+  child.lua("notes = {}")
+
+  local a = transcript("a")
+  run(a)
+  run(vim.fs.joinpath(root, "sessions", "not-written-yet.jsonl"))
+  run((transcript("guest", { forkTrigger = "collab", parentSession = "host" })))
+  child.cmd("OmpSave")
+  assert(notes():find("saved 1 running session (2 skipped", 1, true), notes())
+
+  boot()
+  child.cmd("OmpSave")
+  assert(notes():find("no running session to save", 1, true), notes())
+  eq(restore()[1].cmd, { "test-omp", "--resume", a })
+end
+
+T["reopens a session under the profile it was started with"] = function()
+  local a = transcript("a")
+  local home = vim.fs.joinpath(root, "home")
+  -- Profiles live below the home directory, wherever PI_CODING_AGENT_DIR points.
+  child.lua(
+    [[
+    local home, path = ...
+    vim.uv.os_homedir = function() return home end
+    run(path, { "--profile=work" }, vim.fs.joinpath(home, ".omp", "profiles", "work", "agent"))
+  ]],
+    { home, a }
+  )
+  child.cmd("OmpSave")
+  boot()
+  eq(restore()[1].cmd, { "test-omp", "--resume", a, "--profile", "work" })
+end
+
+return T

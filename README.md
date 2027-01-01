@@ -45,7 +45,7 @@ to change the defaults below.
 Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpRepo", "OmpToggle", "OmpSwitch", "OmpSessions", "OmpPrompt", "OmpSend", "OmpAttach" } }
+{ "yukimemi/omp-term.nvim", cmd = { "Omp", "OmpRepo", "OmpToggle", "OmpSwitch", "OmpSessions", "OmpPrompt", "OmpSend", "OmpAttach", "OmpSave", "OmpRestore" } }
 ```
 
 ## Commands
@@ -62,6 +62,7 @@ Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 | `:[range]OmpSend [text]` | Add an `@file[:l1-l2]` reference to the prompt. Unsaved buffers are snapshotted to a temp file |
 | `:OmpAttach` | Pick a running omp session (`omp collab list`) and join it (`omp join`) |
 | `:OmpDetach` / `:OmpReattach` | Keep omp running without Neovim, and show it again (see Persistent sessions) |
+| `:OmpSave` / `:OmpRestore` | Save the list of running sessions, and reopen them after a reboot (see Surviving a reboot) |
 | `:OmpGhost` | Copy the prediction (ghost text) shown in omp's composer into the prompt, without accepting it in omp |
 
 While the cursor is in the console in Terminal mode, typing goes straight to omp. Leave it with `<C-\><C-n>`, or set
@@ -189,6 +190,21 @@ option), handy to read or search it without moving the live console. Close it wi
 
 On Windows the host is started through PowerShell (`pwsh.exe`, else `powershell.exe`) in a hidden console, which can
 take a few seconds. Reattaching is immediate. On Unix the host is started directly (not yet exercised on Linux or macOS).
+
+## Surviving a reboot
+
+Persistent sessions outlive the editor, not the machine. Before restarting it, run `:OmpSave` to save the list of
+running sessions: the consoles of this editor, hidden ones included, and every persistent session, attached or not.
+Afterwards, run `:OmpRestore` to reopen them in their original directories.
+
+- All sessions open in one window, which the `opener` creates; the others are hidden. Pick one with `:OmpSwitch` or
+  `:OmpSessions`.
+- `:OmpRestore` only opens the sessions. `:OmpRestore!` also makes omp continue the turn and the subagents each session
+  was running when it stopped (requires an omp with `--restore`).
+- Sessions that are still running are left alone, so running it twice is harmless. This check requires `omp session lease`.
+- Each `:OmpSave` replaces the previous list, except when there is nothing to save. The list is kept after restoring.
+- Unsent drafts are not saved. Sessions without a saved conversation and Collab guests are skipped, and so are
+  persistent sessions on Linux and macOS, where the plugin cannot tell which session a persistent console shows.
 
 ## Attaching to a running session
 

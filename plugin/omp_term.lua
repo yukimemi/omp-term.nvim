@@ -98,6 +98,14 @@ vim.api.nvim_create_user_command("OmpReattach", function()
   require("omp_term").reattach()
 end, { desc = "Show a detached omp session in a console" })
 
+vim.api.nvim_create_user_command("OmpSave", function()
+  require("omp_term").save()
+end, { desc = "Save the list of running omp sessions, to reopen them after a reboot" })
+
+vim.api.nvim_create_user_command("OmpRestore", function(opts)
+  require("omp_term").restore(opts.bang)
+end, { bang = true, desc = "Reopen the sessions saved by :OmpSave; ! also continues interrupted turns" })
+
 vim.api.nvim_create_user_command("OmpGhost", function()
   require("omp_term").ghost()
 end, { desc = "Copy omp's composer ghost text into the prompt" })

@@ -340,4 +340,15 @@ function M.attach()
   require("omp_term.attach").attach()
 end
 
+--- Remember the running sessions, so `restore` can reopen them after a reboot.
+function M.save()
+  require("omp_term.snapshot").save()
+end
+
+--- Reopen the sessions remembered by `save`.
+---@param continue boolean? also continue the turn each session was in when it stopped
+function M.restore(continue)
+  require("omp_term.snapshot").restore(continue)
+end
+
 return M
