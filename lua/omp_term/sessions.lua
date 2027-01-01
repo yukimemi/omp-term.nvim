@@ -190,6 +190,14 @@ local function read(path, fs)
   }
 end
 
+--- Read the session identity from the transcript, not from its filename.
+---@param path string
+---@return string?
+function M.transcript_id(path)
+  local session = read(path, sync)
+  return session and session.id
+end
+
 --- Scan beyond the title window without reading or decoding an unbounded JSONL entry.
 local function read_conversation(fd, checkpoint)
   local complete = true
@@ -432,21 +440,27 @@ function M.terminal_env()
   return env, "apple-" .. id
 end
 
---- omp profile a console was started with, by flag or through the environment.
----@param c { cmd: string[] }
----@return string?
-function M.profile(c)
-  for i, arg in ipairs(c.cmd) do
+--- Effective profile at launch, including the default so it cannot be mistaken for the editor's current profile.
+---@param cmd string[]
+---@param env table<string, string>?
+---@return string
+function M.launch_profile(cmd, env)
+  local profile
+  for i, arg in ipairs(cmd) do
     if arg == "--" then
       break
     elseif arg == "--profile" then
-      return c.cmd[i + 1]
+      profile = cmd[i + 1]
+      break
     elseif arg:match("^--profile=") then
-      return arg:sub(11)
+      profile = arg:sub(11)
+      break
     end
   end
-  local profile = vim.env.OMP_PROFILE or vim.env.PI_PROFILE
-  return profile ~= "" and profile or nil
+  profile = profile
+    or (env and env.OMP_PROFILE or vim.env.OMP_PROFILE)
+    or (env and env.PI_PROFILE or vim.env.PI_PROFILE)
+  return profile and profile ~= "" and profile or "default"
 end
 
 local function breadcrumb(c)
@@ -458,7 +472,7 @@ local function breadcrumb(c)
     end
     id = pty:sub(6):gsub("/", "-")
   end
-  return vim.fs.joinpath(storage("state", M.profile(c)), id)
+  return vim.fs.joinpath(storage("state", c.profile or M.launch_profile(c.cmd)), id)
 end
 
 local function active(c, fs)

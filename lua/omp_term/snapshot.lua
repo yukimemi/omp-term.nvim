@@ -38,7 +38,8 @@ local function collect()
       skipped = skipped + 1
     elseif not seen[s.id] then
       seen[s.id] = true
-      out[#out + 1] = { id = s.id, path = s.path, cwd = s.cwd, profile = sessions.profile(item) }
+      local profile = item.profile or sessions.launch_profile(item.cmd)
+      out[#out + 1] = { id = s.id, path = s.path, cwd = s.cwd, profile = profile ~= "default" and profile or nil }
     end
   end
   return out, skipped
@@ -96,14 +97,38 @@ local function load()
   return list
 end
 
---- Whether a console of this editor shows `path`. omp takes its lease only some time after it starts, and a
---- console that has just been told to resume `path` has no breadcrumb either.
-local function shown(path)
+--- omp takes its lease after starting. Until it writes a breadcrumb, check the launch arguments
+--- of both local consoles and registered hosts, including hosts attached to another editor.
+local function running_session(saved)
   local sessions = require("omp_term.sessions")
-  local key = sessions.path_key(path)
+  local key = sessions.path_key(saved.path)
+  local function matches(item)
+    local active = (item.terminal_id or item.job) and sessions.active(item)
+    if active then
+      return active.id == saved.id or sessions.path_key(active.path) == key
+    end
+    for i, arg in ipairs(item.cmd) do
+      if arg == "--" then
+        break
+      end
+      if arg == "--resume" or arg == "--restore" then
+        local path = item.cmd[i + 1]
+        return path ~= nil and sessions.path_key(path) == key
+      end
+    end
+    return false
+  end
+  local attached = {}
   for _, c in ipairs(require("omp_term.console").list()) do
-    local s = sessions.active(c)
-    if s and sessions.path_key(s.path) == key or not s and vim.tbl_contains(c.cmd, path) then
+    if matches(c) then
+      return true
+    end
+    if c.host then
+      attached[c.host.id] = true
+    end
+  end
+  for _, host in ipairs(require("omp_term.host").list()) do
+    if not attached[host.id] and matches(host) then
       return true
     end
   end
@@ -121,7 +146,7 @@ function M.restore(continue)
     return
   end
   restoring = true
-  local lease = require("omp_term.sessions").lease
+  local sessions = require("omp_term.sessions")
   local exe = require("omp_term").exe()
   local opened, running, failed = 0, 0, 0
   local win
@@ -132,7 +157,8 @@ function M.restore(continue)
       parts[#parts + 1] = running .. " still running"
     end
     if failed > 0 then
-      parts[#parts + 1] = failed .. " could not be reopened (transcript missing, owner unknown, or omp did not start)"
+      parts[#parts + 1] = failed
+        .. " could not be reopened (transcript missing or invalid, owner unknown, or omp did not start)"
     end
     vim.notify(table.concat(parts, ", "), failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
   end
@@ -143,7 +169,7 @@ function M.restore(continue)
       return finish()
     end
     -- Opening a console can wait for a persistent host. Check ownership only after the previous open returns.
-    lease({ s.id }, function(held, unknown)
+    sessions.lease({ s.id }, function(held, unknown)
       if not held then
         if i == 1 then
           restoring = false
@@ -152,14 +178,16 @@ function M.restore(continue)
         failed = failed + #list - i + 1
         return finish()
       end
-      if held[s.id] or shown(s.path) then
+      if sessions.transcript_id(s.path) ~= s.id then
+        failed = failed + 1
+      elseif held[s.id] or running_session(s) then
         running = running + 1
-      elseif unknown[s.id] or not uv.fs_stat(s.path) then
+      elseif unknown[s.id] then
         failed = failed + 1
       else
         local cmd = { exe, continue and "--restore" or "--resume", s.path }
-        if s.profile then
-          vim.list_extend(cmd, { "--profile", s.profile })
+        if s.profile or sessions.launch_profile(cmd) ~= "default" then
+          vim.list_extend(cmd, { "--profile", s.profile or "default" })
         end
         local stat = uv.fs_stat(s.cwd)
         local cwd = stat and stat.type == "directory" and s.cwd or nil

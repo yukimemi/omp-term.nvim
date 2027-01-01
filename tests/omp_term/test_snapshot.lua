@@ -1,7 +1,7 @@
 local test = require("mini.test")
 local eq = test.expect.equality
 local child = test.new_child_neovim()
-local root
+local root, host
 
 --- A fresh editor sharing only the files on disk with the previous one, like after a reboot.
 local function boot()
@@ -89,11 +89,21 @@ end
 local T = test.new_set({
   hooks = {
     pre_case = function()
-      root = vim.fs.normalize(vim.fn.tempname())
+      -- Keep the socket path below the Unix-domain socket limit, including on macOS.
+      root = vim.fn.has("win32") == 1 and vim.fs.normalize(vim.fn.tempname())
+        or assert(vim.uv.fs_mkdtemp("/tmp/omp-XXXXXX"))
       vim.fn.mkdir(root, "p")
+      host = nil
       boot()
     end,
     post_case = function()
+      if host then
+        vim.uv.kill(host.omp_pid, "sigterm")
+        vim.wait(2000, function()
+          local _, _, err = vim.uv.kill(host.pid, 0)
+          return err == "ESRCH"
+        end, 20)
+      end
       child.stop()
       vim.fn.delete(root, "rf")
     end,
@@ -266,6 +276,51 @@ T["does not reopen a session whose omp has not taken ownership yet"] = function(
   eq(notes(), "omp: reopened 0 of 1 sessions, 1 still running")
 end
 
+T["does not reopen sessions whose registered hosts are starting without a local console"] = function()
+  local a = transcript("a")
+  run(a)
+  child.cmd("OmpSave")
+  boot()
+  child.lua(
+    [[
+    local path = ...
+    local dir = vim.fs.joinpath(vim.fn.stdpath("state"), "omp-term", "hosts")
+    vim.fn.mkdir(dir, "p")
+    function _G.register_starting_host(flag)
+      local info = { id = "starting", pid = vim.fn.getpid(), cmd = { "test-omp", flag, path } }
+      vim.fn.writefile({ vim.json.encode(info) }, vim.fs.joinpath(dir, "starting.json"))
+    end
+  ]],
+    { a }
+  )
+  for _, flag in ipairs({ "--resume", "--restore" }) do
+    child.lua("register_starting_host(...)", { flag })
+    eq(restore(), {})
+    eq(notes(), "omp: reopened 0 of 1 sessions, 1 still running")
+  end
+end
+
+T["does not start a transcript under another session's lease result"] = function()
+  local a, cwd = transcript("a")
+  local b, b_cwd = transcript("b")
+  child.lua(
+    [[
+    local a, cwd, b, b_cwd = ...
+    local dir = vim.fs.joinpath(vim.fn.stdpath("state"), "omp-term")
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ vim.json.encode({
+      { id = "unowned", path = a, cwd = cwd },
+      { id = "b", path = b, cwd = b_cwd },
+    }) }, vim.fs.joinpath(dir, "sessions.json"))
+    held = { "a" }
+  ]],
+    { a, cwd, b, b_cwd }
+  )
+
+  eq(restore(), { { cmd = { "test-omp", "--resume", b }, cwd = b_cwd } })
+  assert(notes():find("reopened 1 of 2 sessions, 1 could not be reopened", 1, true), notes())
+end
+
 T["keeps the list when the only session has no conversation"] = function()
   local a = transcript("a")
   run(a)
@@ -302,6 +357,7 @@ T["remembers a profile chosen through the environment"] = function()
     vim.uv.os_homedir = function() return home end
     vim.env.OMP_PROFILE = "work"
     run(path, {}, vim.fs.joinpath(home, ".omp", "profiles", "work", "agent"))
+    vim.env.OMP_PROFILE = "other"
   ]],
     { home, (transcript("a")) }
   )
@@ -309,6 +365,48 @@ T["remembers a profile chosen through the environment"] = function()
   boot()
   local cmd = restore()[1].cmd
   eq({ cmd[4], cmd[5] }, { "--profile", "work" })
+end
+
+T["saves the host's launch profile from a different editor"] = function()
+  local a, cwd = transcript("a")
+  local home = vim.fs.joinpath(root, "home")
+  host = child.lua(
+    [[
+    vim.env.OMP_PROFILE = "work"
+    local env, terminal_id = require("omp_term.sessions").terminal_env()
+    local cmd = { vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE" }
+    return assert(require("omp_term.host").spawn(cmd, ..., env, terminal_id, { 80, 24 }))
+  ]],
+    { cwd }
+  )
+  local dir = vim.fs.joinpath(home, ".omp", "profiles", "work", "agent", "terminal-sessions")
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({ cwd, a }, vim.fs.joinpath(dir, host.terminal_id))
+
+  boot()
+  child.lua(
+    [[
+    local home = ...
+    vim.uv.os_homedir = function() return home end
+  ]],
+    { home }
+  )
+  child.cmd("OmpSave")
+  eq(notes(), "omp: saved 1 running session")
+  eq(restore(), {})
+  eq(notes(), "omp: reopened 0 of 1 sessions, 1 still running")
+end
+
+T["keeps the default profile after the environment starts selecting a named profile"] = function()
+  local a = transcript("a")
+  run(a)
+  child.lua([[vim.env.OMP_PROFILE = "other"]])
+  child.cmd("OmpSave")
+  eq(notes(), "omp: saved 1 running session")
+
+  boot()
+  child.lua([[vim.env.OMP_PROFILE = "other"]])
+  eq(restore()[1].cmd, { "test-omp", "--resume", a, "--profile", "default" })
 end
 
 T["reopens a session under the profile it was started with"] = function()

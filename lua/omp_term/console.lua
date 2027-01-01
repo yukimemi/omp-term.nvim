@@ -5,6 +5,7 @@ local M = {}
 ---@field job integer terminal job, or for a persistent console the channel of its terminal buffer
 ---@field cwd string
 ---@field cmd string[]
+---@field profile string? absent when reattaching to an older host
 ---@field terminal_id string? omp breadcrumb identifier for a Windows console
 ---@field started_sec integer
 ---@field started_usec integer
@@ -464,9 +465,11 @@ local function start(o)
   local previous = o.win and vim.api.nvim_win_is_valid(o.win) and vim.api.nvim_win_get_buf(o.win)
   local win, buf = open_window(nil, o.win)
   local started_sec, started_usec = vim.uv.gettimeofday()
+  local profile
   local ok, job = pcall(function()
     local id
     vim.api.nvim_buf_call(buf, function()
+      profile = require("omp_term.sessions").launch_profile(o.cmd, o.env)
       id = vim.fn.jobstart(o.cmd, {
         term = true,
         cwd = o.cwd,
@@ -495,6 +498,7 @@ local function start(o)
     job = job,
     cwd = o.cwd,
     cmd = o.cmd,
+    profile = profile,
     terminal_id = o.terminal_id,
     started_sec = started_sec,
     started_usec = started_usec,
@@ -682,6 +686,7 @@ function M.reattach(host, win)
       job = term,
       cwd = host.cwd,
       cmd = host.cmd,
+      profile = host.profile,
       terminal_id = host.terminal_id,
       host = host,
       rpc = rpc,
