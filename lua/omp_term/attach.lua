@@ -101,43 +101,9 @@ local function format(h)
   return ("[%s] %s  (%s)  %s"):format(state, name, model, h.cwd)
 end
 
---- A terminal starts before the join handshake. The active replica appears only after receiving the host's snapshot.
-local function await_replica(console, c, parent, on_ready)
-  local items = { { key = c.buf, console = c } }
-  local reading, dirty, done
-  local function probe()
-    reading, dirty = true, false
-    require("omp_term.sessions").resolve_active(items, function(result)
-      reading = false
-      local session = result and result[c.buf]
-      if not result then
-        done = true
-      elseif session and session.collab_parent and (not parent or parent == "" or session.collab_parent == parent) then
-        done = true
-        on_ready(c)
-      elseif dirty then
-        probe()
-      end
-    end, function()
-      return console.get(c.buf) == c and vim.api.nvim_buf_is_valid(c.buf)
-    end)
-  end
-  local function changed()
-    if done then
-      return true
-    end
-    dirty = true
-    if not reading then
-      probe()
-    end
-  end
-  vim.api.nvim_buf_attach(c.buf, false, { on_lines = changed })
-  changed()
-end
-
 --- Join a specific published host, requesting only the access it offers.
----@param on_ready? fun(c: OmpConsole) called after the guest loads the host's snapshot
-function M.join(h, on_ready)
+---@param on_open? fun(c: OmpConsole) called only if a console opens
+function M.join(h, on_open)
   local exe = require("omp_term").exe()
   local args = { exe, "collab", "link", h.instanceId, "--json" }
   if h.access == "view" then
@@ -146,18 +112,17 @@ function M.join(h, on_ready)
   run(args, function(r)
     local link = decode(r)
     if link and link.url then
-      local console = require("omp_term.console")
-      local c = console.open({ exe, "join", link.url })
-      if c and on_ready then
-        await_replica(console, c, h.sessionId, on_ready)
+      local c = require("omp_term.console").open({ exe, "join", link.url })
+      if c and on_open then
+        on_open(c)
       end
     end
   end)
 end
 
 --- Older persistent hosts cannot relay terminal output. Join the same running process through Collab instead.
----@param on_ready? fun(c: OmpConsole) called after the guest loads the host's snapshot
-function M.join_host(host, on_ready)
+---@param on_open? fun(c: OmpConsole) called only if a console opens
+function M.join_host(host, on_open)
   local exe = require("omp_term").exe()
   run({ exe, "collab", "list", "--json" }, function(res)
     local data = decode(res)
@@ -170,7 +135,7 @@ function M.join_host(host, on_ready)
     })
     local h = M.find_host(M.hosts(data), host.omp_pid or host.pid, ok and session and session.id)
     if h then
-      M.join(h, on_ready)
+      M.join(h, on_open)
     else
       vim.notify(
         "omp: this host uses an older terminal protocol and no matching Collab session is published",

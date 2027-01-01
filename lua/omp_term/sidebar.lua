@@ -835,23 +835,18 @@ local function show(item)
   end
   local id = item.collab and item.collab.instanceId
   local ended = id and finished[id]
-  local ready
-  if ended then
-    ready = function(opened)
-      if finished[id] == ended and current_console() == opened then
-        finished[id] = nil
-      end
+  local function opened(opened_console)
+    if ended and finished[id] == ended and current_console() == opened_console then
+      finished[id] = nil
     end
   end
   if c then
     console.focus(c)
-    if ready then
-      ready(c)
-    end
+    opened(c)
   elseif item.host then
-    console.reattach(item.host, nil, ready)
+    console.reattach(item.host, nil, opened)
   else
-    attach.join(item.collab, ready)
+    attach.join(item.collab, opened)
   end
 end
 

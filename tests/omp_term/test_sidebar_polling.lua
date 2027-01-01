@@ -754,7 +754,6 @@ local function publish(...)
     list[#list + 1] = {
       instanceId = s[1],
       sessionName = s[1],
-      sessionId = s[4],
       cwd = root,
       pid = s[3],
       busy = s[2] == "busy",
@@ -913,8 +912,7 @@ T["does not offer a viewed completion after detach, but offers a later completio
   expect({ "omp: no other session is waiting" })
 end
 
-T["retries an unread remote completion until a Collab replica opens"] = function()
-  vim.env.PI_CODING_AGENT_DIR = root
+T["retries an unread remote completion when the Collab link fails"] = function()
   local expect = record()
   attach.join = join
   local links = {}
@@ -922,59 +920,15 @@ T["retries an unread remote completion until a Collab replica opens"] = function
     eq({ argv[2], argv[3], argv[4], argv[5] }, { "collab", "link", "remote", "--json" })
     links[#links + 1] = callback
   end
-  local signal = vim.fs.joinpath(root, "join-exit")
-  local connected = false
   console.open = function()
-    local script = ([[lua
-      local timer = assert(vim.uv.new_timer())
-      timer:start(0, 10, vim.schedule_wrap(function()
-        local path = %q
-        if vim.uv.fs_stat(path) then
-          vim.cmd("cquit " .. vim.fn.readfile(path)[1])
-        end
-      end))
-    ]]):format(signal)
-    local cmd = vim.list_extend(vim.deepcopy(terminal_cmd), { "-i", "NONE", "-c", script })
-    local c = assert(open(cmd, root))
+    local c = assert(open(terminal_cmd, root))
     terminal_job = c.job
-    if connected then
-      local id = c.terminal_id or api.nvim_get_chan_info(c.job).pty:sub(6):gsub("/", "-")
-      local crumbs, replicas = vim.fs.joinpath(root, "terminal-sessions"), vim.fs.joinpath(root, "collab")
-      vim.fn.mkdir(crumbs, "p")
-      vim.fn.mkdir(replicas, "p")
-      local replica = vim.fs.joinpath(replicas, "replica.jsonl")
-      vim.fn.writefile({
-        vim.json.encode({
-          id = "replica",
-          cwd = root,
-          type = "session",
-          forkTrigger = "collab",
-          parentSession = "host-session",
-        }),
-      }, replica)
-      vim.fn.writefile({ root, replica }, vim.fs.joinpath(crumbs, id))
-    end
     return c
   end
   local function next_when(state)
     clock = clock + 1000
     vim.cmd.OmpNext()
-    publish({ "remote", state, nil, "host-session" })
-  end
-  local function link()
-    next_when("idle")
-    finish(links, { code = 0, stdout = '{"url":"test://remote"}' })
-    local c = assert(console.current())
-    eq(api.nvim_get_current_buf(), c.buf)
-    return c
-  end
-  local function exit_join(code)
-    vim.fn.writefile({ tostring(code) }, signal)
-    assert(vim.wait(2000, function()
-      return #console.list() == 0
-    end))
-    terminal_job = nil
-    vim.fn.delete(signal)
+    publish({ "remote", state })
   end
 
   next_when("busy")
@@ -984,14 +938,11 @@ T["retries an unread remote completion until a Collab replica opens"] = function
   expect({ "omp: temporary link failure" })
   eq(console.current(), nil)
 
-  local failed = link()
-  exit_join(1)
-  eq(vim.b[failed.buf].omp_exited, true)
-
-  connected = true
-  link()
-  exit_join(0)
-
+  next_when("idle")
+  finish(links, { code = 0, stdout = '{"url":"test://remote"}' })
+  eq(api.nvim_get_current_buf(), console.current().buf)
+  -- Closing the replica would discard its buffer-local visit, so leave it open but move away.
+  vim.cmd("stopinsert | enew")
   next_when("idle")
   expect({ "omp: no other session is waiting" })
   eq(#links, 0)

@@ -589,9 +589,9 @@ end
 --- Replay a running host's output, or join an older host through Collab if published.
 ---@param host OmpHost
 ---@param win integer? reuse this window while it exists
----@param on_ready? fun(c: OmpConsole) called after the host is shown or a legacy Collab join is ready
+---@param on_open? fun(c: OmpConsole) called only if a console opens
 ---@return OmpConsole?
-function M.reattach(host, win, on_ready)
+function M.reattach(host, win, on_open)
   ensure_autocmds()
   local rpc = require("omp_term.host").connect(host)
   if not rpc then
@@ -628,7 +628,7 @@ function M.reattach(host, win, on_ready)
     pcall(vim.fn.chanclose, rpc)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     if ok and type(state) == "table" and state.legacy == true then
-      require("omp_term.attach").join_host(host, on_ready)
+      require("omp_term.attach").join_host(host, on_open)
       return nil
     end
     local reason = not ok and tostring(state) or type(state) == "table" and state.error or "invalid host reply"
@@ -716,8 +716,8 @@ function M.reattach(host, win, on_ready)
   register(c)
   sync_size(c)
   watch()
-  if on_ready then
-    on_ready(c)
+  if on_open then
+    on_open(c)
   end
   return c
 end
