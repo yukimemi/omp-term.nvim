@@ -250,6 +250,67 @@ T["skips what cannot be resumed and never replaces the list with an empty one"] 
   eq(restore()[1].cmd, { "test-omp", "--resume", a })
 end
 
+T["does not reopen a session whose omp has not taken ownership yet"] = function()
+  local a = transcript("a")
+  run(a)
+  child.cmd("OmpSave")
+  boot()
+  eq(#restore(), 1)
+  eq(restore(), {})
+  eq(notes(), "omp: reopened 0 of 1 sessions, 1 still running")
+
+  -- omp writes its breadcrumb before it takes the lease.
+  boot()
+  run(a)
+  eq(restore(), {})
+  eq(notes(), "omp: reopened 0 of 1 sessions, 1 still running")
+end
+
+T["keeps the list when the only session has no conversation"] = function()
+  local a = transcript("a")
+  run(a)
+  child.cmd("OmpSave")
+  boot()
+  local empty = transcript("empty")
+  vim.fn.writefile({ vim.fn.readfile(empty)[1] }, empty)
+  run(empty)
+  child.cmd("OmpSave")
+  assert(notes():find("no running session to save", 1, true), notes())
+  eq(restore()[1].cmd, { "test-omp", "--resume", a })
+end
+
+T["recovers once a malformed list is replaced"] = function()
+  run((transcript("a")))
+  child.cmd("OmpSave")
+  local file = child.lua_get([[vim.fs.joinpath(vim.fn.stdpath("state"), "omp-term", "sessions.json")]])
+  local saved = vim.fn.readfile(file)
+  boot()
+  for _, text in ipairs({ "[42]", '[{"id":"a"}]', '{"id":"a"}', "{" }) do
+    vim.fn.writefile({ text }, file)
+    eq(restore(), {})
+    assert(notes():find("cannot read", 1, true), notes())
+  end
+  vim.fn.writefile(saved, file)
+  eq(#restore(), 1)
+end
+
+T["remembers a profile chosen through the environment"] = function()
+  local home = vim.fs.joinpath(root, "home")
+  child.lua(
+    [[
+    local home, path = ...
+    vim.uv.os_homedir = function() return home end
+    vim.env.OMP_PROFILE = "work"
+    run(path, {}, vim.fs.joinpath(home, ".omp", "profiles", "work", "agent"))
+  ]],
+    { home, (transcript("a")) }
+  )
+  child.cmd("OmpSave")
+  boot()
+  local cmd = restore()[1].cmd
+  eq({ cmd[4], cmd[5] }, { "--profile", "work" })
+end
+
 T["reopens a session under the profile it was started with"] = function()
   local a = transcript("a")
   local home = vim.fs.joinpath(root, "home")

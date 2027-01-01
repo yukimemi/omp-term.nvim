@@ -34,7 +34,7 @@ local function collect()
     -- Without a terminal identifier only a console of our own has a PTY to look the session up by.
     local s = (item.terminal_id or item.job) and sessions.active(item)
     -- No id: omp has not written the transcript yet. A Collab guest only holds a copy of somebody's session.
-    if not s or not s.id or s.collab_parent then
+    if not s or not s.id or s.has_messages == false or s.collab_parent then
       skipped = skipped + 1
     elseif not seen[s.id] then
       seen[s.id] = true
@@ -80,17 +80,43 @@ local function load()
   local text = f:read("*a")
   f:close()
   local ok, list = pcall(vim.json.decode, text)
-  if not ok or type(list) ~= "table" then
+  ok = ok and vim.islist(list)
+  for _, s in ipairs(ok and list or {}) do
+    ok = ok
+      and type(s) == "table"
+      and type(s.id) == "string"
+      and type(s.path) == "string"
+      and type(s.cwd) == "string"
+      and (s.profile == nil or type(s.profile) == "string")
+  end
+  if not ok then
     vim.notify("omp: cannot read " .. file(), vim.log.levels.ERROR)
     return nil
   end
   return list
 end
 
+--- Whether a console of this editor shows `path`. omp takes its lease only some time after it starts, and a
+--- console that has just been told to resume `path` has no breadcrumb either.
+local function shown(path)
+  local sessions = require("omp_term.sessions")
+  local key = sessions.path_key(path)
+  for _, c in ipairs(require("omp_term.console").list()) do
+    local s = sessions.active(c)
+    if s and sessions.path_key(s.path) == key or not s and vim.tbl_contains(c.cmd, path) then
+      return true
+    end
+  end
+  return false
+end
+
 --- Reopen the saved sessions in one window, the last one showing, and leave alone those still running.
 ---@param continue boolean? also continue the turn each session was in when it stopped
 function M.restore(continue)
-  local list = not restoring and load()
+  if restoring then
+    return vim.notify("omp: already restoring sessions", vim.log.levels.WARN)
+  end
+  local list = load()
   if not list then
     return
   end
@@ -126,7 +152,7 @@ function M.restore(continue)
         failed = failed + #list - i + 1
         return finish()
       end
-      if held[s.id] then
+      if held[s.id] or shown(s.path) then
         running = running + 1
       elseif unknown[s.id] or not uv.fs_stat(s.path) then
         failed = failed + 1

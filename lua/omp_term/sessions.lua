@@ -432,19 +432,21 @@ function M.terminal_env()
   return env, "apple-" .. id
 end
 
---- omp profile a console was started with.
+--- omp profile a console was started with, by flag or through the environment.
 ---@param c { cmd: string[] }
 ---@return string?
 function M.profile(c)
   for i, arg in ipairs(c.cmd) do
     if arg == "--" then
-      return nil
+      break
     elseif arg == "--profile" then
       return c.cmd[i + 1]
     elseif arg:match("^--profile=") then
       return arg:sub(11)
     end
   end
+  local profile = vim.env.OMP_PROFILE or vim.env.PI_PROFILE
+  return profile ~= "" and profile or nil
 end
 
 local function breadcrumb(c)
