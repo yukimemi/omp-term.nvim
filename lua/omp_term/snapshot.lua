@@ -1,6 +1,8 @@
 --- Remember which omp sessions are running, to reopen them after the machine restarts.
 local M = {}
 local uv = vim.uv
+local state = require("omp_term.state")
+local FILE = "sessions.json"
 local restoring = false
 -- Seconds omp may take from its start until it holds the lease of its session.
 local STARTUP = 60
@@ -10,10 +12,6 @@ local STARTUP = 60
 ---@field path string transcript
 ---@field cwd string
 ---@field profile string?
-
-local function file()
-  return vim.fs.joinpath(vim.fn.stdpath("state"), "omp-term", "sessions.json")
-end
 
 --- Sessions of this editor's consoles and of every persistent host.
 ---@return OmpSavedSession[] saved
@@ -55,27 +53,16 @@ function M.save()
     -- Keep the previous list: saving right after a reboot must not lose what is about to be restored.
     return vim.notify("omp: no running session to save" .. note, vim.log.levels.WARN)
   end
-  local path = file()
-  local tmp = path .. "." .. uv.os_getpid()
-  local ok, err = pcall(function()
-    vim.fn.mkdir(vim.fs.dirname(path), "p")
-    local f = assert(io.open(tmp, "wb"))
-    local written, write_err = f:write(vim.json.encode(list))
-    local closed, close_err = f:close()
-    assert(written, write_err)
-    assert(closed, close_err)
-    assert(uv.fs_rename(tmp, path))
-  end)
+  local ok, err = state.write(FILE, list)
   if not ok then
-    uv.fs_unlink(tmp)
-    return vim.notify("omp: cannot save the running sessions: " .. tostring(err), vim.log.levels.ERROR)
+    return vim.notify("omp: cannot save the running sessions: " .. err, vim.log.levels.ERROR)
   end
   vim.notify(("omp: saved %d running session%s%s"):format(#list, #list == 1 and "" or "s", note))
 end
 
 ---@return OmpSavedSession[]?
 local function load()
-  local f = io.open(file(), "rb")
+  local f = io.open(state.path(FILE), "rb")
   if not f then
     vim.notify("omp: no saved sessions; run :OmpSave first", vim.log.levels.WARN)
     return nil
@@ -93,7 +80,7 @@ local function load()
       and (s.profile == nil or type(s.profile) == "string")
   end
   if not ok then
-    vim.notify("omp: cannot read " .. file(), vim.log.levels.ERROR)
+    vim.notify("omp: cannot read " .. state.path(FILE), vim.log.levels.ERROR)
     return nil
   end
   return list

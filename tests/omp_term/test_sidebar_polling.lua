@@ -7,7 +7,7 @@ local original_config = vim.deepcopy(omp.config)
 local notify, jobstart = vim.notify, vim.fn.jobstart
 local terminal_cmd = { vim.v.progpath, "--headless", "-u", "NONE" }
 local terminal_job
-local agent_dir = vim.env.PI_CODING_AGENT_DIR
+local agent_dir, state_home, input = vim.env.PI_CODING_AGENT_DIR, vim.env.XDG_STATE_HOME, vim.ui.input
 local host = package.loaded["omp_term.host"]
 local mock_uv, queued, hosts, ancestry
 local clock, timers, slices, collab, leases, attempts, fail_spawn, root
@@ -77,6 +77,7 @@ local T = test.new_set({
       queued = 0
       root = vim.fn.tempname()
       vim.fn.mkdir(root, "p")
+      vim.env.XDG_STATE_HOME = vim.fs.joinpath(root, "state")
       omp.config = vim.deepcopy(original_config)
       omp.setup({ exe = "test-omp.cmd", sessions_dir = root })
       -- Keep the fake timers out of Neovim's event loop and the test runner.
@@ -169,9 +170,11 @@ local T = test.new_set({
         package.loaded[name], package.preload[name] = nil, nil
       end
       package.loaded["omp_term.focus"] = nil
+      package.loaded["omp_term.notes"] = nil
       package.loaded["omp_term.host"] = host
-      vim.notify = notify
+      vim.notify, vim.ui.input = notify, input
       vim.env.PI_CODING_AGENT_DIR = agent_dir
+      vim.env.XDG_STATE_HOME = state_home
       vim.fn.delete(root, "rf")
     end,
   },
@@ -509,6 +512,105 @@ T["merges a wrapped Collab host after its ancestry arrives without duplicating t
   advance(10000)
   finish(collab, response)
   eq(#ancestry, 0)
+end
+
+local function press(key)
+  vim.fn.maparg(key, "n", false, true).callback()
+  flush()
+end
+
+local function answer(text)
+  vim.ui.input = function(opts, callback)
+    callback(text)
+    answer(nil)
+    _G.asked = opts.default
+  end
+end
+
+T["keeps a mark and a note on a conversation as it moves from History to Running"] = function()
+  transcript("waiting", "Waiting session")
+  transcript("other", "Other session")
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  assert(vim.fn.search("^○ Waiting session$", "cw") > 0)
+  press("x")
+  answer("  ask again\non Monday ")
+  press("c")
+  eq(vim.fn.search("^○ ★ Waiting session\\n.*\\n  » ask again$", "cw") > 0, true)
+  eq(sidebar_text():find("○ Other session", 1, true) ~= nil, true)
+
+  -- Another editor shows the same notes: nothing is left in memory.
+  package.loaded["omp_term.notes"] = nil
+  vim.cmd.OmpSessions()
+  package.loaded["omp_term.sidebar"] = nil
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = '{"hosts":[{"instanceId":"one","sessionId":"waiting","cwd":"project","sessionName":"Waiting session","busy":false}]}',
+  })
+  finish(leases, lease_ok)
+  eq(vim.fn.search("^● ★ Waiting session\\n  idle · collab · project\\n  » ask again$", "cw") > 0, true)
+
+  -- Cancelling keeps the note; an empty answer removes it, here from the note's own line.
+  vim.fn.search("^  » ", "cw")
+  press("c")
+  eq(_G.asked, "ask again")
+  eq(sidebar_text():find("» ask again", 1, true) ~= nil, true)
+  answer("")
+  press("c")
+  eq(sidebar_text():find("»", 1, true), nil)
+  eq(api.nvim_get_current_line(), "● ★ Waiting session")
+  press("x")
+  eq(sidebar_text():find("★", 1, true), nil)
+end
+
+T["shows notes of another editor and never overwrites a file it cannot read"] = function()
+  transcript("saved", "Saved history")
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  local file = require("omp_term.state").path("notes.json")
+  vim.fn.mkdir(vim.fs.dirname(file), "p")
+  vim.fn.writefile({ '{"saved":{"text":"theirs"},"elsewhere":{"mark":true}}' }, file)
+  advance(10000)
+  finish(collab, ok)
+  eq(sidebar_text():find("  » theirs", 1, true) ~= nil, true)
+  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  press("x")
+  eq(
+    vim.json.decode(table.concat(vim.fn.readfile(file))),
+    { saved = { text = "theirs", mark = true }, elsewhere = { mark = true } }
+  )
+
+  local errors = 0
+  vim.notify = function(_, level)
+    eq(level, vim.log.levels.ERROR)
+    errors = errors + 1
+  end
+  vim.fn.writefile({ "{broken" }, file)
+  press("x")
+  eq(errors, 2)
+  eq(vim.fn.readfile(file), { "{broken" })
+  press("r")
+  eq(errors, 2)
+end
+
+T["refuses a note on a row without a conversation"] = function()
+  vim.cmd.OmpSessions()
+  finish(collab, { code = 0, stdout = '{"hosts":[{"instanceId":"one","cwd":"project","sessionName":"Unsaved"}]}' })
+  local warnings = 0
+  vim.notify = function(_, level)
+    eq(level, vim.log.levels.WARN)
+    warnings = warnings + 1
+  end
+  for _, line in ipairs({ "^● Unsaved$", "^Running$" }) do
+    assert(vim.fn.search(line, "cw") > 0)
+    press("x")
+    press("c")
+  end
+  eq(warnings, 4)
+  eq(vim.uv.fs_stat(require("omp_term.state").path("notes.json")), nil)
 end
 
 T["retries failed ancestry queries but remembers a dead parent while its child remains published"] = function()

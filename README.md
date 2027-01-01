@@ -100,8 +100,15 @@ transcript yet cannot be discovered this way.
 | `<CR>` | Focus a console, join a Collab host, open a Magi or deck Direct chat, or resume a saved session |
 | `gx` | Open the selected Magi or deck Direct conversation in the default browser |
 | `a` | Start a new console |
+| `c` | Write a note on the session, shown under its row; an empty one removes it |
+| `x` | Mark the session with `★`, or remove the mark |
 | `r` | Refresh the list |
 | `q` | Close the sidebar without stopping any console |
+
+Use notes and marks for what the status cannot tell, such as an idle session that waits for something else. They belong
+to the conversation: they stay when it moves between Running and History, after a reboot, and in every Neovim on this
+machine. A conversation started with `/new` has none yet. Notes work on Magi chats too, but not on a session omp has
+not saved yet. They are kept in `omp-term/notes.json` under `stdpath("state")`, and omp never sees them.
 
 Saved history and ownership checks refresh independently. The next check starts 10 seconds after the previous one
 finishes. Automatic refresh pauses when the sidebar is hidden or Neovim loses focus. Reopening shows cached results
