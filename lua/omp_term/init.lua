@@ -80,13 +80,26 @@ function M.setup(opts)
   end
 end
 
-function M.open_window()
+local function run_opener()
   local sidebar = package.loaded["omp_term.sidebar"]
   if sidebar then
     sidebar.open_content(M.config.opener)
   else
     vim.cmd(M.config.opener)
   end
+end
+
+function M.open_window()
+  local leave_prompt = require("omp_term.chat_buffer").leave_prompt
+  leave_prompt()
+  local ok, err = pcall(run_opener)
+  -- `wincmd p | enew` goes back to a prompt whose previous window was its console and fails on 'winfixbuf' there:
+  -- the window it wanted is the prompt's transcript.
+  if not ok and not (vim.b.omp_prompt_for and tostring(err):find("E1513", 1, true)) then
+    error(err, 0)
+  end
+  -- An opener such as `wincmd p` goes straight back to the prompt.
+  leave_prompt()
 end
 
 ---@return string

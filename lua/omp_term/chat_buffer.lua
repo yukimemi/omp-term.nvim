@@ -2,6 +2,85 @@ local M = {}
 local api = vim.api
 local headings_ns = api.nvim_create_namespace("omp_term_chat_headings")
 
+-- A console also keeps its buffer in a hidden window, which is no place for a prompt to belong to.
+local function shows(win, buf)
+  return api.nvim_win_get_buf(win) == buf and not api.nvim_win_get_config(win).hide
+end
+
+-- A prompt split belongs to the transcript in `vim.b.omp_prompt_for`; it goes once its tabpage no longer shows that.
+-- Left behind, the next transcript's prompt would open a second one.
+function M.close_orphan_prompts()
+  for _, win in ipairs(api.nvim_list_wins()) do
+    local owner = api.nvim_win_is_valid(win) and vim.b[api.nvim_win_get_buf(win)].omp_prompt_for
+    if owner then
+      local shown = vim.iter(api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win))):any(function(other)
+        return shows(other, owner)
+      end)
+      if not shown then
+        -- The tab's last window stays with an empty buffer; a console's prompt is locked to its buffer.
+        vim.wo[win].winfixbuf = false
+        vim.wo[win].winfixheight = false
+        pcall(M.hide_win, win)
+      end
+    end
+  end
+end
+
+--- Move out of a prompt split, which is no place for a transcript: it is small, and a console's is locked with
+--- 'winfixbuf', which makes `enew` fail. Prefer the prompt's own transcript window. The previous window stays
+--- what it was, so an opener's `wincmd p` does not lead back into the prompt.
+function M.leave_prompt()
+  local owner = vim.b.omp_prompt_for
+  if not owner then
+    return
+  end
+  local target
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local buf = api.nvim_win_get_buf(win)
+    if shows(win, owner) then
+      target = win
+      break
+    end
+    if
+      not target
+      and api.nvim_win_get_config(win).relative == ""
+      and not vim.wo[win].winfixbuf
+      and not vim.b[buf].omp_prompt_for
+      and vim.bo[buf].filetype ~= "omp-sessions"
+    then
+      target = win
+    end
+  end
+  if target then
+    local previous = vim.fn.win_getid(vim.fn.winnr("#"))
+    api.nvim_set_current_win(target)
+    if previous ~= 0 and previous ~= target then
+      vim.cmd("noautocmd call win_gotoid(" .. previous .. ") | noautocmd call win_gotoid(" .. target .. ")")
+    end
+  else
+    -- Only the prompt is left: let the transcript take its window over.
+    vim.wo.winfixbuf = false
+    vim.wo.winfixheight = false
+  end
+end
+
+local group = api.nvim_create_augroup("omp_term_prompts", { clear = true })
+api.nvim_create_autocmd("WinClosed", {
+  group = group,
+  callback = function()
+    vim.schedule(M.close_orphan_prompts)
+  end,
+})
+-- Only a transcript taking over counts: a plugin borrowing the transcript's window hands it back.
+api.nvim_create_autocmd({ "BufWinEnter", "BufEnter" }, {
+  group = group,
+  callback = function(ev)
+    if vim.b[ev.buf].omp_transcript then
+      vim.schedule(M.close_orphan_prompts)
+    end
+  end,
+})
+
 function M.scratch(filetype)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "hide"
@@ -54,9 +133,8 @@ function M.hide_win(win)
       return api.nvim_win_hide(win)
     end
   end
-  api.nvim_win_call(win, function()
-    vim.cmd("enew")
-  end)
+  -- `:enew` would reuse an empty prompt buffer, which then still shows in the window.
+  api.nvim_win_set_buf(win, api.nvim_create_buf(true, false))
 end
 
 function M.show_prompt(c)
