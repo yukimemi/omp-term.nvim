@@ -216,6 +216,10 @@ option), handy to read or search it without moving the live console. Close it wi
 On Windows the host is started through PowerShell (`pwsh.exe`, else `powershell.exe`) in a hidden console, which can
 take a few seconds. Reattaching is immediate. On Unix the host is started directly (not yet exercised on Linux or macOS).
 
+On Windows, omp writes its whole transcript again whenever the console's size changes, for example when a sidebar
+opens. The console keeps showing the previous screen until that is complete, which can take a few seconds in a long
+session. Opening and closing the prompt does not change the size.
+
 ## Surviving a reboot
 
 Persistent sessions outlive the editor, not the machine. Before restarting it, run `:OmpSave` to save the list of

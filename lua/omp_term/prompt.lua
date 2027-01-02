@@ -102,6 +102,7 @@ function M.open(c, opts)
   local pw = console.prompt_win(c) or console.win_of(pb)
   if not pw then
     local cw = console.win_of(c.buf) or console.show(c)
+    console.before_prompt(c, cw)
     pw = vim.api.nvim_open_win(pb, true, {
       split = "below",
       win = cw,
