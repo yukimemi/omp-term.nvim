@@ -208,33 +208,38 @@ local function unsplit_height(c, info)
 end
 
 --- Keep the terminal at least `height` tall. Opening the prompt would otherwise shrink it, and omp would rewrite its
---- transcript. Neovim sizes a terminal to the largest of its windows, hidden ones included.
+--- transcript. Neovim sizes a terminal to the largest of its windows, hidden ones included. The hidden window is as
+--- wide as the console's text, so the terminal keeps its size when it is briefly the only window on the buffer.
 ---@param c OmpConsole
----@param height integer? nil to follow the visible windows again
-local function keep_height(c, height)
+---@param info table? getwininfo() of the console window; nil to follow the visible windows again
+---@param height integer?
+local function keep_height(c, info, height)
   local win = c.height_win
   if win and not vim.api.nvim_win_is_valid(win) then
     win = nil
   end
-  if not height then
+  if not info or not height then
     c.height_win = nil
     if win then
       pcall(vim.api.nvim_win_close, win, true)
     end
-  elseif not win then
+    return
+  end
+  local width = math.max(info.width - info.textoff, 1)
+  if not win then
     c.height_win = vim.api.nvim_open_win(c.buf, false, {
       relative = "editor",
       row = 0,
       col = 0,
-      width = 1,
+      width = width,
       height = height,
       hide = true,
       focusable = false,
       noautocmd = true,
       style = "minimal",
     })
-  elseif vim.api.nvim_win_get_height(win) ~= height then
-    vim.api.nvim_win_set_config(win, { height = height })
+  elseif vim.api.nvim_win_get_height(win) ~= height or vim.api.nvim_win_get_width(win) ~= width then
+    vim.api.nvim_win_set_config(win, { width = width, height = height })
   end
 end
 
@@ -242,14 +247,16 @@ end
 local function sync_height(c)
   local pw = c.prompt_win
   local win = pw and vim.api.nvim_win_is_valid(pw) and win_in_tab(c.buf, vim.api.nvim_win_get_tabpage(pw))
-  keep_height(c, win and unsplit_height(c, vim.fn.getwininfo(win)[1]) or nil)
+  local info = win and vim.fn.getwininfo(win)[1]
+  keep_height(c, info, info and unsplit_height(c, info))
 end
 
 --- Call before splitting the console window `win` for the prompt.
 ---@param c OmpConsole
 ---@param win integer
 function M.before_prompt(c, win)
-  keep_height(c, vim.fn.getwininfo(win)[1].height)
+  local info = vim.fn.getwininfo(win)[1]
+  keep_height(c, info, info.height)
 end
 
 --- Match Neovim's terminal dimensions: take the largest text width and height across its windows.
@@ -542,7 +549,7 @@ local function on_exit(buf, code, ended)
   end
   consoles[buf] = nil
   release(c)
-  keep_height(c, nil)
+  keep_height(c, nil, nil)
   if c.host then
     pcall(vim.fn.chanclose, c.rpc)
     pcall(vim.fn.chanclose, c.job)

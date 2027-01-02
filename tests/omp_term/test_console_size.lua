@@ -246,6 +246,26 @@ T["the prompt split does not resize the terminal"]["persistent and winbar"] = fu
   eq(before + 1, #sizes())
 end
 
+T["the terminal keeps its width when the console window leaves with the prompt open"] = function()
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  local win = child.api.nvim_get_current_win()
+  local size = ("PTY size: %dx%d"):format(child.api.nvim_win_get_width(win), child.fn.getwininfo(win)[1].height)
+  expect_screen(buf, size)
+  child.type_keys([[<C-\><C-n>]], "<CR>", "<Esc>")
+  child.cmd("redraw!")
+  -- In one tick, so no scheduled callback runs between the console window leaving and the redraw.
+  child.lua(
+    [[
+    vim.api.nvim_win_set_buf(..., vim.api.nvim_create_buf(true, true))
+    vim.cmd("redraw!")
+  ]],
+    { win }
+  )
+  vim.wait(200)
+  eq(true, screen(buf):find(size, 1, true) ~= nil)
+end
+
 T["a rewritten transcript is rendered at once"] = function()
   if vim.fn.has("win32") == 0 then
     test.skip("only ConPTY splits a rewrite into partial screens")
