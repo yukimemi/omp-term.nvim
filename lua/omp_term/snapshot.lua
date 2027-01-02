@@ -26,7 +26,7 @@ local function collect(items)
     local c, s = item.console or item.host, item.session
     local profile = c.profile or sessions.launch_profile(c.cmd)
     local id = item.collab and item.collab.sessionId
-    if not (s and s.id) and type(id) == "string" then
+    if not (s and s.id) and type(id) == "string" and id ~= "" then
       s = sessions.find(id, profile)
     end
     -- No id: omp has not written the transcript yet. A Collab guest only holds a copy of somebody's session.

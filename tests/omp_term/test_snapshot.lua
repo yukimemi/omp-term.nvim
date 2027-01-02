@@ -25,6 +25,9 @@ local function boot()
     end
     local system, jobstart = vim.system, vim.fn.jobstart
     vim.system = function(argv, opts, callback)
+      if ancestry_fails and vim.fs.basename(argv[#argv]) == "ancestry_worker.lua" then
+        return callback({ code = 1 })
+      end
       if argv[1] ~= "test-omp" then
         return system(argv, opts, callback)
       end
@@ -181,6 +184,15 @@ T["says when the saved sessions could not be checked, and keeps the list when no
   child.lua("collab_fails = true")
   child.cmd("OmpSave")
   assert(notes():find("^omp: saved 1 running session; could not check"), notes())
+
+  -- The published session may be the one of the first console, even though a guest of it is open as well.
+  run((transcript("guest", { forkTrigger = "collab", parentSession = "own" })))
+  child.lua([[
+    notes, collab_fails, ancestry_fails = {}, false, true
+    published = { { instanceId = "one", cwd = "", sessionId = "own", pid = vim.fn.getpid() } }
+  ]])
+  child.cmd("OmpSave")
+  assert(notes():find("^omp: saved 1 running session %(1 skipped.*%); could not check"), notes())
 
   run((transcript("b")))
   child.lua("notes = {}; vim.wait = function() return false, -1 end")

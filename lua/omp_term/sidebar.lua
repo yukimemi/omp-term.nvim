@@ -161,10 +161,10 @@ local function published(item)
     or nil
 end
 
---- Whether an item that matches nothing here may still be one of ours: its ancestors could not be read.
-local function unverified(item)
-  local chain = not item.console and not item.host and item.collab and ancestry[item.collab.pid]
-  return chain and not chain.complete or false
+--- Whether a published session that matches no process here may still be one of ours: its ancestors could not be read.
+local function unverified(h)
+  local chain = ancestry[h.pid]
+  return chain ~= nil and not chain.complete
 end
 
 local function status(h)
@@ -1100,7 +1100,7 @@ end
 
 attend = function(list, events, jumping)
   local target = jumping and next_item(list)
-  if target and unverified(target) then
+  if target and not (target.console or target.host) and unverified(target.collab) then
     -- Joining a session of this editor would open a second copy of it.
     target = nil
     vim.notify("omp: could not check whether the waiting session is already open here", vim.log.levels.WARN)
@@ -1464,10 +1464,17 @@ end
 ---@param callback fun(items: table[], checked: boolean) `checked` is false when published sessions could not be matched
 function M.identify(callback)
   poll_waiters[#poll_waiters + 1] = function()
-    locate(function(list, items)
+    locate(function(_, items)
+      local ours = {}
+      for _, item in ipairs(items) do
+        -- A Collab guest shows a session that another process runs.
+        if item.collab and not item.replica then
+          ours[item.collab.instanceId] = true
+        end
+      end
       local checked = published_known
-      for _, item in ipairs(list) do
-        checked = checked and not unverified(item)
+      for _, h in ipairs(published_hosts) do
+        checked = checked and (ours[h.instanceId] or not unverified(h))
       end
       callback(items, checked)
     end)
