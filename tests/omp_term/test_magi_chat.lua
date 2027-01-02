@@ -419,18 +419,34 @@ T["a relative opener that returns to a console's prompt opens the chat in the co
   local win = api.nvim_get_current_win()
   omp.prompt()
   vim.cmd("stopinsert")
-  omp.config.opener = "wincmd p"
+  omp.setup({ magi = true, magi_url = base, opener = "wincmd p" })
   local entered
   local id = api.nvim_create_autocmd("WinEnter", {
     callback = function()
       entered = api.nvim_get_current_win()
     end,
   })
-  local chat = open_chat()
+  -- Straight from the prompt, whose previous window is the console.
+  require("omp_term.magi_chat").open(require("omp_term.magi_client").scope(omp.config), {
+    id = "task-other",
+    title = "Other chat",
+  })
   api.nvim_del_autocmd(id)
-  eq(vim.bo[chat].filetype, "omp-magi")
+  eq(vim.bo.filetype, "omp-magi")
   eq(api.nvim_get_current_win(), win)
   eq(entered, win)
+  vim.fn.jobstop(c.job)
+  vim.fn.jobwait({ c.job }, 2000)
+end
+
+T["a compound relative opener from a sidebar opened in a console's prompt still opens the chat"] = function()
+  local c = running_console()
+  omp.prompt()
+  vim.cmd("stopinsert")
+  omp.config.opener = "wincmd p | enew"
+  local chat = open_chat()
+  eq(vim.bo[chat].filetype, "omp-magi")
+  eq(vim.b.omp_prompt_for, nil)
   vim.fn.jobstop(c.job)
   vim.fn.jobwait({ c.job }, 2000)
 end

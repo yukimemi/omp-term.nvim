@@ -27,7 +27,8 @@ function M.close_orphan_prompts()
 end
 
 --- Move out of a prompt split, which is no place for a transcript: it is small, and a console's is locked with
---- 'winfixbuf', which makes `enew` fail. Prefer the prompt's own transcript window.
+--- 'winfixbuf', which makes `enew` fail. Prefer the prompt's own transcript window. The previous window stays
+--- what it was, so an opener's `wincmd p` does not lead back into the prompt.
 function M.leave_prompt()
   local owner = vim.b.omp_prompt_for
   if not owner then
@@ -51,7 +52,11 @@ function M.leave_prompt()
     end
   end
   if target then
+    local previous = vim.fn.win_getid(vim.fn.winnr("#"))
     api.nvim_set_current_win(target)
+    if previous ~= 0 and previous ~= target then
+      vim.cmd("noautocmd call win_gotoid(" .. previous .. ") | noautocmd call win_gotoid(" .. target .. ")")
+    end
   else
     -- Only the prompt is left: let the transcript take its window over.
     vim.wo.winfixbuf = false
