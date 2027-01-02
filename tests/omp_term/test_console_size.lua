@@ -491,6 +491,56 @@ T["a long rewrite only shows complete screens"] = function()
   eq({ partial = false, complete = true }, seen)
 end
 
+T["a scrollback clear split across two reads still starts a rewrite"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY splits a rewrite into partial screens")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  vim.wait(1500)
+  local rewriting = child.lua(
+    [[
+    local buf = ...
+    local console = require("omp_term.console")
+    console.relay(buf, "\27[2J\27")
+    console.relay(buf, "[")
+    console.relay(buf, "3J\27[Hhalf-written")
+    local held = console.get(buf).held
+    return held and held.rewriting
+  ]],
+    { buf }
+  )
+  eq(true, rewriting)
+end
+
+T["a rewrite without a complete screen is rendered after the limit"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY splits a rewrite into partial screens")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  vim.wait(1500)
+  local shown = child.lua(
+    [[
+    local buf = ...
+    local console = require("omp_term.console")
+    console.relay(buf, "\27[2J\27[3J")
+    local start = vim.uv.hrtime()
+    while vim.uv.hrtime() - start < 12e9 do
+      console.relay(buf, "\27[?25l\27[H\27[2Jhidden")
+      vim.wait(200)
+      if table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find("hidden", 1, true) then
+        return (vim.uv.hrtime() - start) / 1e6
+      end
+    end
+  ]],
+    { buf }
+  )
+  eq(true, shown ~= vim.NIL and shown < 11500)
+end
+
 T["the host drops output from before a full clear but keeps its modes"] = function()
   vim.fn.mkdir(state, "p")
   local buf = open_console(vim.fs.joinpath(state, "probe"), true)

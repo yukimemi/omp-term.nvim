@@ -19,6 +19,7 @@ local M = {}
 ---@field size integer[]? terminal width and height last sent to `host`
 ---@field gutters table<integer, integer> width of the gutter in each window when it was last drawn
 ---@field held OmpHeldOutput? output collected until omp has rewritten its transcript
+---@field tail string? last bytes of the previous relayed output, where a sequence split across reads begins
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@field visited integer? when the cursor last entered or left the console or its prompt, in ms
 
@@ -171,13 +172,18 @@ end
 --- Render the collected output up to its last complete screen: omp shows the cursor again at the end of each.
 ---@param c OmpConsole
 ---@param held OmpHeldOutput
+---@return boolean rendered false when no screen was complete
 local function release_complete(c, held)
   local data = table.concat(held.parts)
   local _, last = data:find("^.*" .. vim.pesc(SHOW_CURSOR))
-  held.parts = { data:sub((last or 0) + 1) }
-  if last and alive(c) then
+  if not last then
+    return false
+  end
+  held.parts = { data:sub(last + 1) }
+  if alive(c) then
     c.feed(data:sub(1, last))
   end
+  return true
 end
 
 ---@param c OmpConsole
@@ -196,7 +202,11 @@ local function await_rewrite(c, held)
         return
       end
       if now >= held.limit then
-        release_complete(c, held)
+        -- No screen completed for as long: this is not a rewrite to wait for, so render what there is.
+        if not release_complete(c, held) then
+          release(c)
+          return
+        end
         held.limit = math.min(now + REWRITE_LIMIT, held.stop)
       end
       await_rewrite(c, held)
@@ -787,8 +797,13 @@ function M.relay(buf, data)
     return
   end
   if windows then
-    local clears = data:find(CLEAR_SCROLLBACK, 1, true) ~= nil
-    if clears or (c.held and data:find(FULL_REPAINT, 1, true)) then
+    -- The host relays each read of the pty as it comes, so a sequence can begin in the previous output.
+    local tail = c.tail or ""
+    local joined = tail .. data
+    c.tail = joined:sub(-(#CLEAR_SCROLLBACK - 1))
+    local clears = joined:find(CLEAR_SCROLLBACK, 1, true) ~= nil
+    local repaints = (tail:sub(-(#FULL_REPAINT - 1)) .. data):find(FULL_REPAINT, 1, true) ~= nil
+    if clears or (c.held and repaints) then
       hold(c, REWRITE_QUIET, clears)
     end
   end
