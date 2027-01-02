@@ -309,7 +309,7 @@ local function render(view, list, paths, ids)
     entries[#lines] = entry
     if note.text then
       local text = "» " .. sessions.label(note.text)
-      highlight(#lines, 2, text, "Special")
+      highlight(#lines, 2, text, "OmpSessionsNote")
       lines[#lines + 1] = "  " .. text
       entries[#lines] = entry
     end
@@ -754,6 +754,13 @@ local function manual_refresh(view)
 end
 
 local group = api.nvim_create_augroup("omp_term_sidebar", { clear = true })
+-- Linked to a diagnostic group because monochrome colorschemes such as quiet still color those. Linked again on
+-- ColorScheme: `:hi clear` drops the link when the group had a definition of its own the first time.
+local function link_note()
+  api.nvim_set_hl(0, "OmpSessionsNote", { default = true, link = "DiagnosticWarn" })
+end
+link_note()
+api.nvim_create_autocmd("ColorScheme", { group = group, callback = link_note })
 api.nvim_create_autocmd({ "FocusLost", "FocusGained" }, {
   group = group,
   callback = function(ev)
