@@ -12,6 +12,7 @@ vim.o.termguicolors = true
 local LOG_LIMIT = 4 * 1024 * 1024
 -- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).
 local REPAINT_DELAY = 100
+local CLEAR_ALL = "\27[2J\27[3J"
 
 -- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
 -- only replays correctly at the size it was written for.
@@ -92,9 +93,12 @@ local function join(seg)
   return seg.parts[1] or ""
 end
 
---- Track the modes `data` sets: DEC private modes (alternate screen, bracketed paste, mouse, focus events…) and the
---- kitty keyboard protocol's flag stack.
+--- Track the modes `data` sets: DEC private modes (alternate screen, bracketed paste, mouse, focus events…), the
+--- kitty keyboard protocol's flag stack, and the terminal title.
 local function apply(state, data)
+  for title in data:gmatch("\27%][02];([^\7\27]*)") do
+    state.title = title
+  end
   for params, final in data:gmatch("\27%[%?([%d;]*)([hl])") do
     for p in params:gmatch("%d+") do
       if state.decset[p] == nil then
@@ -119,6 +123,9 @@ end
 
 local function modes(state)
   local out = {}
+  if state.title then
+    out[1] = "\27]2;" .. state.title .. "\27\\"
+  end
   for _, p in ipairs(state.order) do
     out[#out + 1] = "\27[?" .. p .. state.decset[p]
   end
@@ -128,28 +135,66 @@ local function modes(state)
   return table.concat(out)
 end
 
+--- Drop the oldest segment, except for the modes it set.
+local function drop_segment()
+  local seg = table.remove(segs, 1)
+  apply(base, join(seg))
+  total = total - seg.bytes
+  trimmed = true
+end
+
+--- Drop the first `cut` bytes of the oldest segment, except for the modes they set.
+local function drop_bytes(cut)
+  local seg = segs[1]
+  local data = join(seg)
+  apply(base, data:sub(1, cut))
+  data = data:sub(cut + 1)
+  total = total - cut
+  seg.parts, seg.bytes = { data }, #data
+  trimmed = true
+end
+
+--- Drop the output before the last time the screen and the scrollback were cleared: none of it shows any more.
+--- omp does so whenever it writes its whole transcript again, for example after a resize.
+local function drop_cleared()
+  for i = #segs, 1, -1 do
+    local data = join(segs[i])
+    local at
+    local from = data:find(CLEAR_ALL, 1, true)
+    while from do
+      at = from
+      from = data:find(CLEAR_ALL, from + #CLEAR_ALL, true)
+    end
+    if at then
+      for _ = 2, i do
+        drop_segment()
+      end
+      if at > 1 then
+        drop_bytes(at - 1)
+      end
+      repaint_needed = false
+      return
+    end
+  end
+end
+
 --- Drop the oldest output. A detached repaint is needed before replaying a log that starts mid-screen.
 local function trim()
   if total <= LOG_LIMIT then
     return
   end
-  trimmed = true
+  drop_cleared()
+  if total <= LOG_LIMIT then
+    return
+  end
   -- Trim to half the limit, so this does not run again for every chunk.
   local excess = total - LOG_LIMIT / 2
   while excess > 0 and #segs > 1 and segs[1].bytes <= excess do
     excess = excess - segs[1].bytes
-    local seg = table.remove(segs, 1)
-    apply(base, join(seg))
-    total = total - seg.bytes
+    drop_segment()
   end
   if excess > 0 then
-    local seg = segs[1]
-    local data = join(seg)
-    local cut = data:find("\n", excess, true) or #data
-    apply(base, data:sub(1, cut))
-    data = data:sub(cut + 1)
-    total = total - (seg.bytes - #data)
-    seg.parts, seg.bytes = { data }, #data
+    drop_bytes(join(segs[1]):find("\n", excess, true) or segs[1].bytes)
   end
   repaint_needed = true
 end
@@ -219,6 +264,7 @@ _G.omp_term_attach = function(chan, console_buf)
   if attached() then
     return { error = "the session is shown in another editor" }
   end
+  drop_cleared()
   -- Never change the PTY size behind a console's back, or attach during the temporary size change.
   if not repainting and repaint_needed then
     repaint()

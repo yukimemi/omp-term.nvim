@@ -446,6 +446,33 @@ T["shows a hidden running console without replacing the sidebar when the opener 
   eq(api.nvim_win_get_buf(side), side_buf)
 end
 
+T["lists a console as hidden once its window shows another buffer with the prompt open"] = function()
+  vim.cmd.OmpSessions()
+  local side_buf = api.nvim_get_current_buf()
+  finish(collab, ok)
+  vim.cmd("wincmd p")
+  local c = assert(console.open(terminal_cmd, root))
+  terminal_job = c.job
+  vim.cmd("stopinsert")
+  require("omp_term.prompt").open(c)
+  flush()
+  assert(c.height_win)
+  local function visibility()
+    return table.concat(api.nvim_buf_get_lines(side_buf, 0, -1, false), "\n"):match("· (%a+) ·")
+  end
+  eq(visibility(), "shown")
+  -- The sidebar redraws before the hidden window goes away.
+  require("omp_term.sidebar").changed()
+  api.nvim_win_set_buf(assert(console.win_of(c.buf)), api.nvim_create_buf(true, true))
+  local first
+  vim.schedule(function()
+    first = visibility()
+  end)
+  flush()
+  eq(first, "hidden")
+  eq(visibility(), "hidden")
+end
+
 T["lists saved history without a cancellation predicate"] = function()
   transcript("saved", "Saved history")
   local history

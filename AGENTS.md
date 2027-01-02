@@ -452,3 +452,10 @@ fails every night and no template update ever reaches the repo.
 - The host's own terminal answers omp's terminal queries. The console drops the replies its terminal makes to the
   relayed output and forwards only typed keys.
 - One console per session: the host turns away a second attach.
+- **A terminal resize is expensive.** Behind ConPTY, omp answers any size change by clearing the scrollback and
+  writing its whole transcript again. Its synchronized updates (DEC 2026) do not survive ConPTY, so every
+  half-written screen would show. Hence: the prompt split never resizes the terminal (`height_win` in `console.lua`, a
+  hidden window on the console's buffer), attaching keeps the host's width when the window is at most 4 columns
+  wider, and after a real resize the console collects the rewrite and renders it once (`hold` / `release`).
+- The host drops output from before the last full clear (`CSI 2 J` `CSI 3 J`): none of it can show any more. The
+  title and the modes set before it are kept.

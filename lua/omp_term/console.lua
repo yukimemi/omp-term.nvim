@@ -12,13 +12,22 @@ local M = {}
 ---@field prompt_buf integer?
 ---@field prompt_win integer? split created for the prompt
 ---@field prompt_lock_win integer? window locked to the prompt with 'winfixbuf'
+---@field height_win integer? hidden window that keeps the terminal as tall as it is without the prompt split
 ---@field host OmpHost? set when omp runs in a persistent headless host
 ---@field rpc integer? RPC channel to `host`
 ---@field feed fun(data: string)? render host output without forwarding terminal replies
 ---@field size integer[]? terminal width and height last sent to `host`
 ---@field window_layout integer[]? window IDs, widths, and heights at the last PTY size check on Windows
+---@field held OmpHeldOutput? output collected until omp has rewritten its transcript
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@field visited integer? when the cursor last entered or left the console or its prompt, in ms
+
+---@class OmpHeldOutput
+---@field parts string[]
+---@field timer uv.uv_timer_t
+---@field due integer loop time (ms) to render the output
+---@field limit integer `due` never moves past this loop time
+
 ---@type table<integer, OmpConsole>
 local consoles = {}
 local last_buf
@@ -26,6 +35,21 @@ local augroup
 local watcher
 local redraw_pending = false
 local windows = vim.fn.has("win32") == 1
+
+-- Behind ConPTY, omp answers every resize by clearing the scrollback and writing its whole transcript again, one
+-- piece of history and one full screen at a time. It hides the pieces in synchronized updates (DEC 2026), but ConPTY
+-- drops those and sends hundreds of half-written screens instead. They are collected and rendered at once.
+local CLEAR_SCROLLBACK = "\27[3J"
+-- Starts each screen ConPTY repaints as a whole: several per second during a rewrite, none in normal output.
+local FULL_REPAINT = "\27[H"
+-- Times in ms: for a rewrite to start after a resize, without a full repaint to end it, and to give up waiting.
+-- On a busy machine a rewrite took 670 ms to start and paused for 270 ms.
+local REWRITE_START = 1000
+local REWRITE_QUIET = 500
+local REWRITE_LIMIT = 10000
+-- Attaching keeps the host's width if the window is wider by up to this many columns: the gutter of a new console still
+-- grows once its lines are drawn, and a few unused columns cost less than a rewrite.
+local WIDTH_SLACK = 4
 
 local function changed()
   local sidebar = package.loaded["omp_term.sidebar"]
@@ -45,8 +69,9 @@ local function alive(c)
 end
 
 local function win_in_tab(buf, tab)
+  local c = consoles[buf]
   for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-    if vim.api.nvim_win_get_buf(w) == buf then
+    if vim.api.nvim_win_get_buf(w) == buf and not (c and c.height_win == w) then
       return w
     end
   end
@@ -125,10 +150,130 @@ function M.list()
   return out
 end
 
+--- Render the collected output.
+---@param c OmpConsole
+local function release(c)
+  local held = c.held
+  if not held then
+    return
+  end
+  c.held = nil
+  held.timer:close()
+  if held.parts[1] and alive(c) then
+    c.feed(table.concat(held.parts))
+  end
+end
+
+--- Collect output instead of rendering it for at least `ms` more.
+---@param c OmpConsole
+---@param ms integer
+local function hold(c, ms)
+  local now = vim.uv.now()
+  local held = c.held
+  if not held then
+    held = { parts = {}, timer = assert(vim.uv.new_timer()), due = 0, limit = now + REWRITE_LIMIT }
+    c.held = held
+  end
+  local due = math.min(now + ms, held.limit)
+  if due <= held.due then
+    return
+  end
+  held.due = due
+  held.timer:start(
+    math.max(0, due - now),
+    0,
+    vim.schedule_wrap(function()
+      if c.held == held and vim.uv.now() >= held.due then
+        release(c)
+      end
+    end)
+  )
+end
+
+--- Height of a console window without the prompt split right below it.
+---@param c OmpConsole
+---@param info vim.fn.getwininfo.ret.item
+---@return integer? height nil when the prompt is not there
+local function unsplit_height(c, info)
+  local pw = c.prompt_win
+  if not pw or not vim.api.nvim_win_is_valid(pw) then
+    return nil
+  end
+  local below = vim.fn.getwininfo(pw)[1]
+  local top = info.winrow + info.winbar
+  local gap = below.winrow - top - info.height
+  if below.tabnr ~= info.tabnr or below.wincol ~= info.wincol or below.width ~= info.width or gap < 0 or gap > 1 then
+    return nil
+  end
+  return below.winrow + below.winbar + below.height - top
+end
+
+--- Keep the terminal at least `height` tall. Opening the prompt would otherwise shrink it, and omp would rewrite its
+--- transcript. Neovim sizes a terminal to the largest of its windows, hidden ones included. The hidden window is as
+--- wide as the console's text, so the terminal keeps its size when it is briefly the only window on the buffer.
+---@param c OmpConsole
+---@param info table? getwininfo() of the console window; nil to follow the visible windows again
+---@param height integer? nil or less than 1 to follow the visible windows again
+local function keep_height(c, info, height)
+  local win = c.height_win
+  if win and not vim.api.nvim_win_is_valid(win) then
+    win = nil
+  end
+  if not info or not height or height < 1 then
+    c.height_win = nil
+    if win then
+      pcall(vim.api.nvim_win_close, win, true)
+    end
+    return
+  end
+  local width = math.max(info.width - info.textoff, 1)
+  if not win then
+    c.height_win = vim.api.nvim_open_win(c.buf, false, {
+      relative = "editor",
+      row = 0,
+      col = 0,
+      width = width,
+      height = height,
+      hide = true,
+      focusable = false,
+      noautocmd = true,
+      style = "minimal",
+    })
+  elseif vim.api.nvim_win_get_height(win) ~= height or vim.api.nvim_win_get_width(win) ~= width then
+    vim.api.nvim_win_set_config(win, { width = width, height = height })
+  end
+end
+
+--- The prompt's window counts whatever it shows: a plugin that borrows it for a moment must not resize the terminal.
+---@param c OmpConsole
+local function sync_height(c)
+  local pw = c.prompt_win
+  local win = pw and vim.api.nvim_win_is_valid(pw) and win_in_tab(c.buf, vim.api.nvim_win_get_tabpage(pw))
+  local info = win and vim.fn.getwininfo(win)[1]
+  keep_height(c, info, info and unsplit_height(c, info))
+end
+
+--- Call before splitting the console window `win` for the prompt.
+---@param c OmpConsole
+---@param win integer
+function M.before_prompt(c, win)
+  local info = vim.fn.getwininfo(win)[1]
+  keep_height(c, info, info.height)
+  -- Lets go again if the split fails.
+  vim.schedule(function()
+    if alive(c) then
+      sync_height(c)
+    end
+  end)
+end
+
 --- Match Neovim's terminal dimensions: take the largest text width and height across its windows.
 ---@param c OmpConsole
-local function sync_size(c)
-  local wins = vim.fn.win_findbuf(c.buf)
+---@param attaching boolean? `c.size` is the size the host already has
+local function sync_size(c, attaching)
+  local wins = vim.tbl_filter(function(win)
+    return win ~= c.height_win
+  end, vim.fn.win_findbuf(c.buf))
   local layout = c.window_layout
   if windows and not layout then
     layout = {}
@@ -138,13 +283,14 @@ local function sync_size(c)
   local w, h = 0, 0
   for i, win in ipairs(wins) do
     local info = vim.fn.getwininfo(win)[1]
+    local height = unsplit_height(c, info) or info.height
     w = math.max(w, info.width - info.textoff)
-    h = math.max(h, info.height)
+    h = math.max(h, height)
     if layout then
       local j = i * 3
-      if layout[j - 2] ~= win or layout[j - 1] ~= info.width or layout[j] ~= info.height then
+      if layout[j - 2] ~= win or layout[j - 1] ~= info.width or layout[j] ~= height then
         layout_changed = true
-        layout[j - 2], layout[j - 1], layout[j] = win, info.width, info.height
+        layout[j - 2], layout[j - 1], layout[j] = win, info.width, height
       end
     end
   end
@@ -159,13 +305,16 @@ local function sync_size(c)
   local size = c.size
   -- A ConPTY repaint can change the gutter again by changing scrollback. Until the
   -- layout or gutter options change, only make the PTY narrower to avoid that loop.
-  if size and layout and not layout_changed then
+  if size and layout and (not layout_changed or (attaching and w - size[1] <= WIDTH_SLACK)) then
     w = math.min(w, size[1])
   end
   if size and size[1] == w and size[2] == h then
     return
   end
   c.size = { w, h }
+  if windows then
+    hold(c, REWRITE_START)
+  end
   pcall(vim.rpcnotify, c.rpc, "nvim_exec_lua", "return _G.omp_term_resize(...)", { w, h })
 end
 
@@ -212,7 +361,7 @@ local function ensure_autocmds()
     end,
     on_win = function(_, _, buf)
       local c = consoles[buf]
-      if c and c.host then
+      if c and (c.host or c.height_win) then
         drawn[buf] = c
       end
       return false
@@ -220,7 +369,22 @@ local function ensure_autocmds()
     on_end = function()
       for buf, c in pairs(drawn) do
         drawn[buf] = nil
-        sync_size(c)
+        if c.host then
+          sync_size(c)
+        end
+        local hidden = c.height_win
+        if hidden and vim.api.nvim_win_is_valid(hidden) then
+          local win = win_in_tab(buf, vim.api.nvim_win_get_tabpage(hidden))
+          local info = win and vim.fn.getwininfo(win)[1]
+          -- Windows cannot be changed while drawing.
+          if info and info.width - info.textoff ~= vim.api.nvim_win_get_width(hidden) then
+            vim.schedule(function()
+              if alive(c) then
+                sync_height(c)
+              end
+            end)
+          end
+        end
       end
     end,
   })
@@ -257,8 +421,11 @@ local function ensure_autocmds()
     callback = function()
       vim.schedule(function()
         for _, c in pairs(consoles) do
-          if c.host and alive(c) then
-            sync_size(c)
+          if alive(c) then
+            sync_height(c)
+            if c.host then
+              sync_size(c)
+            end
           end
         end
       end)
@@ -404,6 +571,8 @@ local function on_exit(buf, code, ended)
     sidebar.detached(c)
   end
   consoles[buf] = nil
+  release(c)
+  keep_height(c, nil, nil)
   if c.host then
     pcall(vim.fn.chanclose, c.rpc)
     pcall(vim.fn.chanclose, c.job)
@@ -571,7 +740,15 @@ end
 ---@param data string
 function M.relay(buf, data)
   local c = consoles[buf]
-  if c and alive(c) then
+  if not c or not alive(c) then
+    return
+  end
+  if windows and (data:find(CLEAR_SCROLLBACK, 1, true) or (c.held and data:find(FULL_REPAINT, 1, true))) then
+    hold(c, REWRITE_QUIET)
+  end
+  if c.held then
+    c.held.parts[#c.held.parts + 1] = data
+  else
     c.feed(data)
   end
 end
@@ -636,6 +813,7 @@ function M.reattach(host, win, on_open)
     return nil
   end
   local started_sec, started_usec = vim.uv.gettimeofday()
+  local last = state.segments[#state.segments]
   local float, c
   -- The host is claimed now; closing the channel on any failure releases it.
   local done, err = pcall(function()
@@ -699,6 +877,7 @@ function M.reattach(host, win, on_open)
       started_sec = started_sec,
       started_usec = started_usec,
       feed = feed,
+      size = { last[1], last[2] },
     }
     -- Like `term://` names, minus the scheme Neovim would start a new process for on `:edit`.
     pcall(vim.api.nvim_buf_set_name, buf, ("omp://%s//%s"):format(host.cwd, host.id))
@@ -714,7 +893,11 @@ function M.reattach(host, win, on_open)
     return nil
   end
   register(c)
-  sync_size(c)
+  -- The output so far may end in the middle of a rewrite.
+  if windows and last[3] ~= "" then
+    hold(c, REWRITE_QUIET)
+  end
+  sync_size(c, true)
   watch()
   if on_open then
     on_open(c)
@@ -735,7 +918,7 @@ function M.detach(c)
 end
 
 --- Scroll the console window to the end of the output. Splitting or closing the prompt resizes the
---- terminal, which otherwise leaves a Normal-mode view at the top of the scrollback.
+--- window, which otherwise leaves a Normal-mode view at the top of the scrollback.
 ---@param c OmpConsole
 function M.follow(c)
   local function go()
@@ -743,6 +926,9 @@ function M.follow(c)
     if win then
       vim.api.nvim_win_call(win, function()
         vim.cmd("normal! G")
+        -- Neovim does not update the cursor's row in a window without focus, and keeps that row when closing the
+        -- prompt makes the window taller. Asking for it updates it.
+        vim.fn.winline()
       end)
     end
   end
