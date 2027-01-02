@@ -20,6 +20,7 @@ local DEFAULT_POLL_INTERVAL = 10000
 ---@field sessions_dir string? override directory scanned for saved omp sessions
 ---@field sessions_limit integer maximum number of saved sessions in the sidebar
 ---@field sessions_poll_interval integer positive Collab polling interval in milliseconds (default 10000)
+---@field notify boolean notify when a published session starts waiting for input or finishes its turn
 ---@field deck boolean discover same-user omp-deck listeners on this machine
 ---@field deck_url string? trusted omp-deck HTTP(S) base URL; overrides local discovery
 ---@field magi boolean discover Magi web chats from the active local MAGI_HOME
@@ -44,6 +45,7 @@ M.config = {
   sessions_dir = nil,
   sessions_limit = 100,
   sessions_poll_interval = DEFAULT_POLL_INTERVAL,
+  notify = false,
   deck = false,
   deck_url = nil,
   magi = false,
@@ -61,6 +63,11 @@ function M.setup(opts)
       "omp: sessions_poll_interval must be a positive integer in milliseconds; using 10000",
       vim.log.levels.WARN
     )
+  end
+  if M.config.notify == true then
+    vim.schedule(function()
+      require("omp_term.sidebar").watch()
+    end)
   end
 end
 
@@ -269,6 +276,11 @@ end
 
 function M.sessions()
   require("omp_term.sidebar").toggle()
+end
+
+--- Jump to the next session waiting for input, else to one that finished since you last looked at it.
+function M.next()
+  require("omp_term.sidebar").next_waiting()
 end
 
 --- Copy the prediction (ghost text) shown in omp's composer into the prompt, without accepting it in omp.

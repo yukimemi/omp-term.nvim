@@ -102,7 +102,8 @@ local function format(h)
 end
 
 --- Join a specific published host, requesting only the access it offers.
-function M.join(h)
+---@param on_open? fun(c: OmpConsole) called only if a console opens
+function M.join(h, on_open)
   local exe = require("omp_term").exe()
   local args = { exe, "collab", "link", h.instanceId, "--json" }
   if h.access == "view" then
@@ -111,13 +112,17 @@ function M.join(h)
   run(args, function(r)
     local link = decode(r)
     if link and link.url then
-      require("omp_term.console").open({ exe, "join", link.url })
+      local c = require("omp_term.console").open({ exe, "join", link.url })
+      if c and on_open then
+        on_open(c)
+      end
     end
   end)
 end
 
 --- Older persistent hosts cannot relay terminal output. Join the same running process through Collab instead.
-function M.join_host(host)
+---@param on_open? fun(c: OmpConsole) called only if a console opens
+function M.join_host(host, on_open)
   local exe = require("omp_term").exe()
   run({ exe, "collab", "list", "--json" }, function(res)
     local data = decode(res)
@@ -130,7 +135,7 @@ function M.join_host(host)
     })
     local h = M.find_host(M.hosts(data), host.omp_pid or host.pid, ok and session and session.id)
     if h then
-      M.join(h)
+      M.join(h, on_open)
     else
       vim.notify(
         "omp: this host uses an older terminal protocol and no matching Collab session is published",
