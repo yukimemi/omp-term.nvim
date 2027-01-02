@@ -465,8 +465,8 @@ fails every night and no template update ever reaches the repo.
 - The host drops output from before the last full clear (`CSI 2 J` `CSI 3 J`): none of it can show any more. The
   title and the modes set before it are kept.
 - A rewrite can be longer than the replay log. What is left of it repaints the whole screen, so the host does not ask
-  for another one before the next attach; doing so would fill the log again every time. Output trimmed within 60 s
-  of the last full clear counts as such a rewrite (`REWRITE_WINDOW` in `hostd.lua`, the same as `REWRITE_STOP` in
-  `console.lua`); any other trim still asks for a repaint.
+  for another one before the next attach; doing so would fill the log again every time. The host only trusts kept
+  output that erases the screen (`CSI 2 J`, which ConPTY writes at the start of each screen it repaints as a whole)
+  and then places the cursor; a trim that keeps no such output still asks for a repaint.
 - omp can pause for more than a second in the middle of a rewrite. A full repaint (`CSI H`) or a run of lines soon
   after the console stopped collecting therefore makes it collect again.

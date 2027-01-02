@@ -13,9 +13,9 @@ local LOG_LIMIT = 4 * 1024 * 1024
 -- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).
 local REPAINT_DELAY = 100
 local CLEAR_ALL = "\27[2J\27[3J"
--- Output this long (ms) after a full clear counts as the rewrite that clear began. The console gives up waiting for a
--- rewrite after as long (REWRITE_STOP in console.lua).
-local REWRITE_WINDOW = 60000
+-- ConPTY starts each screen it repaints as a whole by erasing it, then moves the cursor to an absolute position.
+local ERASE_SCREEN = "\27[2J"
+local CURSOR_POSITION = "\27%[[%d;]*H"
 
 -- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
 -- only replays correctly at the size it was written for.
@@ -25,9 +25,6 @@ local total = 0
 -- Terminal modes in force where the kept output starts. The dropped output set them; a replay sets them again.
 local base = { decset = {}, order = {}, kitty = {} }
 local trimmed = false
--- When the last full clear arrived (loop time, ms), and the end of the previous read, where one can begin.
-local cleared_at
-local tail = ""
 local repaint_needed, repainting = false, false
 local width, height = spec.width, spec.height
 local job
@@ -203,8 +200,16 @@ local function trim()
     drop_bytes(join(segs[1]):find("\n", excess, true) or segs[1].bytes)
   end
   -- A rewrite longer than the limit ends up here as well. Asking omp for another one would not help: what is left of
-  -- it, half the limit or more written from a cleared screen on, repaints the whole screen.
-  repaint_needed = not (cleared_at and vim.uv.now() - cleared_at < REWRITE_WINDOW)
+  -- it repaints the whole screen. Only output that erases the screen and then places the cursor does so for sure.
+  repaint_needed = true
+  for _, seg in ipairs(segs) do
+    local data = join(seg)
+    local at = data:find(ERASE_SCREEN, 1, true)
+    if at and data:find(CURSOR_POSITION, at + #ERASE_SCREEN) then
+      repaint_needed = false
+      break
+    end
+  end
 end
 
 local function repaint()
@@ -237,10 +242,6 @@ ok, job = pcall(fn.jobstart, spec.cmd, {
     seg.parts[#seg.parts + 1] = s
     seg.bytes = seg.bytes + #s
     total = total + #s
-    if s:find(CLEAR_ALL, 1, true) or (tail .. s:sub(1, #CLEAR_ALL - 1)):find(CLEAR_ALL, 1, true) then
-      cleared_at = vim.uv.now()
-    end
-    tail = (#s >= #CLEAR_ALL - 1 and s or tail .. s):sub(-(#CLEAR_ALL - 1))
     api.nvim_chan_send(term, s)
     notify("relay", s)
     trim()
