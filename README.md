@@ -152,6 +152,10 @@ It polls `omp collab list` every `sessions_poll_interval` once the plugin is loa
 Neovim has no focus. A notification can come that much later, and a turn shorter than the interval can be missed.
 Without `notify`, finished turns are only noticed while the sidebar is open or by `:OmpNext` itself.
 
+Your `vim.notify` handler decides how long a notification stays. If it supports a per-call `timeout` option, as
+irodori.nvim and nvim-notify do, `notify_timeout = { input = 15000, finished = 8000 }` sets it in milliseconds for these
+two notifications only. A key you leave out keeps the handler's own default.
+
 Both need sessions published through Collab: `omp config set collab.autoStart control`.
 
 ## Prompt buffer
@@ -291,6 +295,7 @@ require("omp_term").setup({
   sessions_limit = 100,       -- most recent saved sessions shown in the sidebar
   sessions_poll_interval = 10000, -- Collab polling interval in ms; positive integer (invalid values warn and use 10000)
   notify = false,             -- true notifies when a session waits for input or finishes (see Waiting sessions)
+  notify_timeout = {},        -- ms to show them, e.g. { input = 15000, finished = 8000 }; unset: the notifier decides
   deck = false,               -- true discovers local omp-deck listeners for Direct chat
   deck_url = nil,             -- optional explicit URL, overriding local discovery
   magi = false,               -- true discovers Magi web chats in the active local MAGI_HOME
