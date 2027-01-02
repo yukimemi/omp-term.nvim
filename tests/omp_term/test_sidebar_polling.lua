@@ -670,6 +670,42 @@ T["groups sessions by repository, folding all but the current one"] = function()
   eq({ closed("○ main"), closed("○ other"), closed("○ plain") }, { true, false, true })
 end
 
+T["looks for a repository without blocking the sidebar"] = function()
+  local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
+  local app = base .. "/slow/app"
+  vim.fn.mkdir(app .. "/.git", "p")
+  vim.fn.mkdir(app .. "/sub", "p")
+  local stat, held = mock_uv.fs_stat, {}
+  mock_uv.fs_stat = function(path, callback)
+    if path:find("/slow/", 1, true) then
+      assert(callback, "a synchronous lookup blocks the editor: " .. path)
+      held[#held + 1] = function()
+        stat(path, callback)
+      end
+      return true
+    end
+    return stat(path, callback)
+  end
+  require("omp_term.sidebar")
+  local cwd = vim.fn.getcwd()
+  test.finally(function()
+    vim.cmd.cd(cwd)
+  end)
+  vim.cmd.cd(app .. "/sub")
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = vim.json.encode({ hosts = { { instanceId = "one", cwd = app .. "/sub", sessionName = "Working" } } }),
+  })
+  eq(sidebar_text():find("\nsub (1)\n", 1, true) ~= nil, true)
+  while #held > 0 do
+    table.remove(held, 1)()
+    flush()
+  end
+  eq(sidebar_text():find("\napp (1)\n", 1, true) ~= nil, true)
+  eq(vim.fn.foldclosed(vim.fn.search("^app (1)$", "cw")), -1)
+end
+
 T["keeps the sidebar's window options out of windows split from it"] = function()
   local names = { "number", "statuscolumn", "foldcolumn", "foldmethod", "foldtext", "fillchars", "winhighlight" }
   local function options()

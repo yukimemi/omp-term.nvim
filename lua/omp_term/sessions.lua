@@ -7,6 +7,8 @@ local active_reads, crumbs = {}, {}
 -- Directory -> root of its git repository, or false outside one; "owner/name" -> root of that repository.
 -- `removed` holds the directories that no longer exist.
 local repos, slugs, removed = {}, {}, {}
+-- Directory -> callbacks waiting for its lookup.
+local looking = {}
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -307,26 +309,45 @@ end
 
 --- The repository a directory belongs to, or the directory itself outside one.
 --- A removed worktree no longer links to its repository, but worktree tools put <owner>/<name> in its path.
+--- The lookup never blocks: an unknown directory stands for itself until `on_found` reports it is known.
 ---@param cwd string
----@return string
-function M.repo(cwd)
+---@param on_found fun()?
+---@return string root
+---@return boolean known
+function M.repo(cwd, on_found)
   if repos[cwd] == nil then
-    find_repo(cwd, sync)
+    local waiting = looking[cwd]
+    if not waiting then
+      waiting = {}
+      looking[cwd] = waiting
+      run(function()
+        find_repo(cwd, async)
+      end, function()
+        looking[cwd] = nil
+        for _, callback in ipairs(waiting) do
+          callback()
+        end
+      end)
+    end
+    if on_found and not vim.tbl_contains(waiting, on_found) then
+      waiting[#waiting + 1] = on_found
+    end
+    return vim.fs.normalize(cwd), false
   end
   if repos[cwd] then
-    return repos[cwd]
+    return repos[cwd], true
   end
   if removed[cwd] then
     local parent
     for part in M.path_key(cwd):gmatch("[^/]+") do
       local root = parent and slugs[parent .. "/" .. part]
       if root then
-        return root
+        return root, true
       end
       parent = part
     end
   end
-  return vim.fs.normalize(cwd)
+  return vim.fs.normalize(cwd), true
 end
 
 --- Ask omp about ownership, without taking a lease or reading the transcripts.

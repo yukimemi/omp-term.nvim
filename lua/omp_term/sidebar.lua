@@ -21,6 +21,7 @@ local local_dirty, local_pending = true, false
 local active, generation = nil, 0
 local timer, armed
 local queued, queued_draw_view = false, nil
+local request_reconcile, visible
 local redraw = true
 local status_pending, manual_poll_view = false, nil
 local backoff = 1
@@ -287,12 +288,18 @@ local function note_id(entry)
   return type(id) == "string" and id ~= "" and id or nil
 end
 
+--- Draw again once a directory whose repository was unknown has been looked up.
+local function repo_found()
+  redraw = true
+  request_reconcile(visible())
+end
+
 --- Group items by repository, in the order the repositories first appear.
 ---@param cwd_of fun(item: table): string
 local function by_repo(items, cwd_of)
   local groups, by_key, names = {}, {}, {}
   for _, item in ipairs(items) do
-    local root = sessions.repo(cwd_of(item))
+    local root = sessions.repo(cwd_of(item), repo_found)
     local key = sessions.path_key(root)
     local repo = by_key[key]
     if not repo then
@@ -341,7 +348,7 @@ local function remember_folds(view)
 end
 
 local function render(view, list, paths, ids)
-  local lines, entries, headings, highlights, folds = {}, {}, {}, {}, {}
+  local lines, entries, headings, highlights, folds, corrected = {}, {}, {}, {}, {}, {}
   local note_for = notes.reader()
   local function highlight(line, col, text, group)
     highlights[#highlights + 1] = { line = line, col = col, end_col = col + #text, hl_group = group }
@@ -370,10 +377,25 @@ local function render(view, list, paths, ids)
   end
   --- The header also tells what a closed fold hides: marks, and the most urgent state.
   local function tree(section, items, cwd_of, draw)
+    local current, known
     for _, repo in ipairs(by_repo(items, cwd_of)) do
       local key = section .. ":" .. repo.key
+      if not current then
+        current, known = sessions.repo(view.cwd, repo_found)
+        current = sessions.path_key(current)
+      end
+      -- A wrong guess, made before the current repository was known, gives way to the answer.
+      local open = repo.key == current
       if view.open[key] == nil then
-        view.open[key] = repo.key == sessions.path_key(sessions.repo(view.cwd))
+        view.open[key] = open
+        if not known then
+          view.guessed[key] = open
+        end
+      elseif known and view.guessed[key] ~= nil then
+        if view.guessed[key] ~= open then
+          corrected[key] = open
+        end
+        view.guessed[key] = nil
       end
       heading("", "Directory")
       local header = #lines
@@ -485,11 +507,14 @@ local function render(view, list, paths, ids)
   local cursor = cursor_line(view)
   local previous = view.entries and view.entries[cursor]
   view.entries = entries
-  local changed = not vim.deep_equal(view.lines, lines)
+  local changed = next(corrected) ~= nil or not vim.deep_equal(view.lines, lines)
   if changed then
     view.lines = lines
     api.nvim_win_call(view.win, function()
       remember_folds(view)
+      for key, open in pairs(corrected) do
+        view.open[key] = open
+      end
       vim.bo[view.buf].modifiable = true
       api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
       vim.bo[view.buf].modifiable = false
@@ -527,7 +552,7 @@ local function valid(view)
   return api.nvim_win_is_valid(view.win) and api.nvim_win_get_buf(view.win) == view.buf
 end
 
-local function visible()
+visible = function()
   local view = views[api.nvim_get_current_tabpage()]
   return view and valid(view) and view or nil
 end
@@ -559,7 +584,7 @@ local function watching()
   return require("omp_term").config.notify == true
 end
 
-local function request_reconcile(draw_view)
+request_reconcile = function(draw_view)
   if draw_view and visible() == draw_view then
     queued_draw_view = draw_view
   end
@@ -1309,7 +1334,7 @@ function M.toggle()
   vim.bo[buf].filetype = "omp-sessions"
   vim.bo[buf].modifiable = false
   set_sidebar_window_options(win)
-  view = { tab = tab, win = win, buf = buf, origin = origin, cwd = cwd, open = {}, entries = {} }
+  view = { tab = tab, win = win, buf = buf, origin = origin, cwd = cwd, open = {}, guessed = {}, entries = {} }
   views[tab] = view
   local function map(key, callback, desc)
     -- Do not wait for longer global mappings such as `cs`.
