@@ -64,6 +64,11 @@ local function sidebar_text()
   return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), "\n")
 end
 
+local function select_row(pattern)
+  assert(vim.fn.search(pattern, "cw") > 0)
+  vim.cmd("normal! zv")
+end
+
 local function transcript(id, title, body)
   local header = vim.json.encode({ id = id, cwd = root, type = "session", title = title })
   vim.fn.writefile(
@@ -419,7 +424,7 @@ T["resumes history without replacing the sidebar when the opener returns to it"]
   local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   finish(collab, ok)
   finish(leases, lease_ok)
-  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  select_row("^○ Saved history$")
   vim.fn.maparg("<CR>", "n", false, true).callback()
   finish(leases, lease_ok)
 
@@ -438,7 +443,7 @@ T["shows a hidden running console without replacing the sidebar when the opener 
   vim.cmd.OmpSessions()
   local side, side_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   finish(collab, ok)
-  assert(vim.fn.search("^● ", "cw") > 0)
+  select_row("^● ")
   vim.fn.maparg("<CR>", "n", false, true).callback()
 
   eq(api.nvim_get_current_win() ~= editor, true)
@@ -458,7 +463,7 @@ T["lists a console as hidden once its window shows another buffer with the promp
   flush()
   assert(c.height_win)
   local function visibility()
-    return table.concat(api.nvim_buf_get_lines(side_buf, 0, -1, false), "\n"):match("· (%a+) ·")
+    return table.concat(api.nvim_buf_get_lines(side_buf, 0, -1, false), "\n"):match("unknown · (%a+)")
   end
   eq(visibility(), "shown")
   -- The sidebar redraws before the hidden window goes away.
@@ -580,6 +585,266 @@ local function answer(text)
   end
 end
 
+T["groups sessions by repository, folding all but the current one"] = function()
+  local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
+  local app, other = base .. "/src/me/app", base .. "/src/me/other"
+  -- Outside git, and not a removed worktree although its path looks like one.
+  local linked, plain = base .. "/wt/me/app/linked", base .. "/archive/me/app/plain"
+  for _, dir in ipairs({ app .. "/.git", other .. "/.git", linked, plain }) do
+    vim.fn.mkdir(dir, "p")
+  end
+  vim.fn.writefile({ "gitdir: ../../../../src/me/app/.git/worktrees/linked" }, linked .. "/.git")
+  for id, cwd in pairs({
+    main = app,
+    linked = linked,
+    removed = base .. "/wt/me/app/removed",
+    other = other,
+    plain = plain,
+  }) do
+    local header = vim.json.encode({ type = "session", id = id, cwd = cwd, title = id })
+    vim.fn.writefile({ header, '{"type":"message"}' }, base .. "/date_" .. id .. ".jsonl")
+  end
+  local function publish_busy(busy)
+    return {
+      code = 0,
+      stdout = vim.json.encode({
+        hosts = {
+          { instanceId = "one", cwd = other, sessionName = "Working", busy = busy },
+          { instanceId = "two", cwd = other, sessionName = "Asking", inputRequired = not busy },
+        },
+      }),
+    }
+  end
+  require("omp_term.sidebar")
+  local cwd = vim.fn.getcwd()
+  test.finally(function()
+    vim.cmd.cd(cwd)
+  end)
+  vim.cmd.cd(app)
+  vim.cmd.OmpSessions()
+  finish(collab, publish_busy(true))
+  finish(leases, lease_ok)
+
+  local function line_of(text)
+    for i, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
+      if line == text then
+        return i
+      end
+    end
+    error("no line: " .. text .. "\n" .. sidebar_text())
+  end
+  local function closed(text)
+    return vim.fn.foldclosed(line_of(text)) ~= -1
+  end
+  eq({ closed("app (3)"), closed("other (1)"), closed("plain (1)") }, { false, true, true })
+  eq(closed("other (2) · busy"), true)
+  for _, id in ipairs({ "main", "linked", "removed" }) do
+    eq(closed("○ " .. id), false)
+  end
+  local detail = api.nvim_buf_get_lines(0, line_of("○ removed"), line_of("○ removed") + 1, false)[1]
+  eq(detail:find("^  removed · ") ~= nil, true)
+
+  api.nvim_win_set_cursor(0, { line_of("app (3)"), 0 })
+  press("<CR>")
+  api.nvim_win_set_cursor(0, { line_of("other (1)"), 0 })
+  press("<CR>")
+  eq({ closed("○ main"), closed("○ other") }, { true, false })
+  press("x")
+  eq(closed("○ other"), false)
+  -- Closing from a row leaves the cursor on that hidden line; <CR> must act on the header that is shown.
+  select_row("^○ other$")
+  vim.cmd("normal! zc")
+  press("<CR>")
+  eq({ vim.bo.filetype, closed("○ other") }, { "omp-sessions", false })
+  api.nvim_win_set_cursor(0, { line_of("other (1)"), 0 })
+
+  -- Replaced lines and another buffer in the window must not lose the folds.
+  advance(10000)
+  finish(collab, publish_busy(false))
+  eq(closed("other (2) · input required"), true)
+  eq({ closed("○ main"), closed("○ other"), closed("○ plain") }, { true, false, true })
+  eq(api.nvim_get_current_line(), "other (1)")
+  require("omp_term.sidebar").open_content("only | enew")
+  vim.cmd("wincmd p")
+  eq(vim.bo.filetype, "omp-sessions")
+  eq({ closed("○ main"), closed("○ other"), closed("○ plain") }, { true, false, true })
+end
+
+T["looks for a repository without blocking the sidebar"] = function()
+  local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
+  local app = base .. "/slow/app"
+  vim.fn.mkdir(app .. "/.git", "p")
+  vim.fn.mkdir(app .. "/sub", "p")
+  local stat, held = mock_uv.fs_stat, {}
+  mock_uv.fs_stat = function(path, callback)
+    if path:find("/slow/", 1, true) then
+      assert(callback, "a synchronous lookup blocks the editor: " .. path)
+      held[#held + 1] = function()
+        stat(path, callback)
+      end
+      return true
+    end
+    return stat(path, callback)
+  end
+  require("omp_term.sidebar")
+  local cwd = vim.fn.getcwd()
+  test.finally(function()
+    vim.cmd.cd(cwd)
+  end)
+  vim.cmd.cd(app .. "/sub")
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = vim.json.encode({
+      hosts = {
+        { instanceId = "one", cwd = app .. "/sub", sessionName = "Working" },
+        { instanceId = "two", cwd = base .. "/slow/gone", sessionName = "Elsewhere" },
+      },
+    }),
+  })
+  eq(sidebar_text():find("\nsub (1)\n", 1, true) ~= nil, true)
+  while #held > 0 do
+    -- A lookup that gets no answer may hold only one of libuv's few workers.
+    eq(#held, 1)
+    table.remove(held, 1)()
+    flush()
+  end
+  eq(sidebar_text():find("\napp (1)\n", 1, true) ~= nil, true)
+  eq(vim.fn.foldclosed(vim.fn.search("^app (1)$", "cw")), -1)
+end
+
+T["finds local repositories while a share does not answer"] = function()
+  local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
+  local app = base .. "/app"
+  vim.fn.mkdir(app .. "/.git", "p")
+  vim.fn.mkdir(app .. "/sub", "p")
+  local stat = mock_uv.fs_stat
+  mock_uv.fs_stat = function(path, callback)
+    if callback and path:find("stalled", 1, true) then
+      return true
+    end
+    return stat(path, callback)
+  end
+  require("omp_term.sidebar")
+  local cwd = vim.fn.getcwd()
+  test.finally(function()
+    vim.cmd.cd(cwd)
+  end)
+  vim.cmd.cd(app .. "/sub")
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = vim.json.encode({
+      hosts = {
+        { instanceId = "one", cwd = "//stalled/share/work", sessionName = "Away" },
+        { instanceId = "two", cwd = app .. "/sub", sessionName = "Working" },
+        { instanceId = "three", cwd = app, sessionName = "Main" },
+      },
+    }),
+  })
+  flush()
+  eq(sidebar_text():find("\napp (2)\n", 1, true) ~= nil, true)
+  eq(vim.fn.foldclosed(vim.fn.search("^app (2)$", "cw")), -1)
+end
+
+T["leaves the only libuv worker to the history"] = function()
+  local threads = vim.env.UV_THREADPOOL_SIZE
+  vim.env.UV_THREADPOOL_SIZE = "1"
+  test.finally(function()
+    vim.env.UV_THREADPOOL_SIZE = threads
+  end)
+  local stat, stalled = mock_uv.fs_stat, {}
+  mock_uv.fs_stat = function(path, callback)
+    if callback and path:find("stalled", 1, true) then
+      -- A lookup on an unresponsive share would take the only worker.
+      stalled[#stalled + 1] = path
+      return true
+    end
+    return stat(path, callback)
+  end
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = vim.json.encode({
+      hosts = { { instanceId = "one", cwd = "//stalled/share/work", sessionName = "Away" } },
+    }),
+  })
+  transcript("saved", "Saved history")
+  press("r")
+  while #leases > 0 do
+    finish(leases, lease_ok)
+  end
+  eq(sidebar_text():find("○ Saved history", 1, true) ~= nil, true)
+  eq(stalled, {})
+end
+
+T["follows a repository moved while the sidebar knows its old location"] = function()
+  local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
+  local before, after = base .. "/old/me/app", base .. "/new/me/app"
+  vim.fn.mkdir(before .. "/.git", "p")
+  vim.fn.mkdir(base .. "/new/me", "p")
+  local function session(id, cwd)
+    local header = vim.json.encode({ type = "session", id = id, cwd = cwd, title = id })
+    vim.fn.writefile({ header, '{"type":"message"}' }, base .. "/date_" .. id .. ".jsonl")
+  end
+  session("before", before)
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  flush()
+  eq(sidebar_text():find("\napp (1)\n", 1, true) ~= nil, true)
+
+  assert(uv.fs_rename(before, after))
+  session("after", after)
+  press("r")
+  while #leases > 0 do
+    finish(leases, lease_ok)
+  end
+  flush()
+  eq(sidebar_text():find("\napp (2)\n", 1, true) ~= nil, true)
+end
+
+T["keeps the sidebar's window options out of windows split from it"] = function()
+  local names =
+    { "number", "statuscolumn", "foldcolumn", "foldmethod", "foldminlines", "foldtext", "fillchars", "winhighlight" }
+  local function options()
+    local out = {}
+    for _, name in ipairs(names) do
+      out[name] = vim.wo[name]
+    end
+    return out
+  end
+  vim.wo.number, vim.wo.statuscolumn, vim.wo.foldminlines = true, "%l ", 10
+  test.finally(function()
+    vim.wo.number, vim.wo.statuscolumn, vim.wo.foldminlines = false, "", 1
+  end)
+  local expected = options()
+  vim.cmd.OmpSessions()
+  eq(vim.wo.foldminlines, 1)
+  require("omp_term.sidebar").open_content("only")
+  eq(vim.bo.filetype, "")
+  eq(options(), expected)
+  vim.cmd("only | enew")
+  eq(options(), expected)
+end
+
+T["opens with widened glyphs and lets 'ambiwidth' change meanwhile"] = function()
+  test.finally(function()
+    vim.fn.setcellwidths({})
+    vim.o.ambiwidth = "single"
+  end)
+  vim.cmd.OmpSessions()
+  vim.o.ambiwidth = "double"
+  vim.cmd.OmpSessions()
+  vim.cmd.OmpSessions()
+  eq(vim.bo.filetype, "omp-sessions")
+  vim.cmd.OmpSessions()
+  vim.fn.setcellwidths({ { 0x25a0, 0x25ff, 2 } })
+  vim.cmd.OmpSessions()
+  eq(vim.bo.filetype, "omp-sessions")
+  eq(vim.wo.fillchars:match("foldclose:([^,]*)"), "+")
+end
+
 T["keeps notes colored after a colorscheme drops a definition made before the sidebar loaded"] = function()
   -- A child of its own: the default link must not have been set before.
   local child = test.new_child_neovim()
@@ -601,7 +866,7 @@ T["keeps a mark and a note on a conversation as it moves from History to Running
   vim.cmd.OmpSessions()
   finish(collab, ok)
   finish(leases, lease_ok)
-  assert(vim.fn.search("^○ Waiting session$", "cw") > 0)
+  select_row("^○ Waiting session$")
   press("x")
   answer("  ask again\non Monday ")
   press("c")
@@ -678,11 +943,11 @@ T["saves independent changes without waiting for a paused editor"] = function()
   vim.wait(1100, function()
     return false
   end, 50)
-  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  select_row("^○ Saved history$")
   answer("mine")
   press("c")
   eq(sidebar_text():find("» mine", 1, true) ~= nil, true)
-  assert(vim.fn.search("^○ Other history$", "cw") > 0)
+  select_row("^○ Other history$")
   press("x")
   eq(sidebar_text():find("★ Other history", 1, true) ~= nil, true)
   eq(sidebar_text():find("» theirs", 1, true), nil)
@@ -701,7 +966,7 @@ T["can save a note after another editor is killed during its save"] = function()
   vim.cmd.OmpSessions()
   finish(collab, ok)
   finish(leases, lease_ok)
-  assert(vim.fn.search("^○ Other history$", "cw") > 0)
+  select_row("^○ Other history$")
   answer("previous")
   press("c")
 
@@ -714,7 +979,7 @@ T["can save a note after another editor is killed during its save"] = function()
   press("r")
   eq(sidebar_text():find("» previous", 1, true) ~= nil, true)
   eq(sidebar_text():find("» theirs", 1, true), nil)
-  assert(vim.fn.search("^○ Other history$", "cw") > 0)
+  select_row("^○ Other history$")
   answer("next")
   press("c")
   eq(sidebar_text():find("» next", 1, true) ~= nil, true)
@@ -736,7 +1001,7 @@ T["never overwrites a note it cannot read and can still change its mark"] = func
       save_errors = save_errors + 1
     end
   end
-  assert(vim.fn.search("^○ Saved history$", "cw") > 0)
+  select_row("^○ Saved history$")
   answer("replacement")
   press("c")
   eq(vim.fn.readfile(file), { "{broken" })
@@ -759,7 +1024,7 @@ T["refuses a note on a row without a conversation"] = function()
     warnings = warnings + 1
   end
   for _, line in ipairs({ "^● Unsaved$", "^● Empty$", "^Running$" }) do
-    assert(vim.fn.search(line, "cw") > 0)
+    select_row(line)
     press("x")
     press("c")
   end

@@ -122,13 +122,14 @@ end
 local function select_direct_row()
   -- The sidebar still lists the previous case's session, under the same name, until it scans this root. Selecting that
   -- row loses the cursor when the scan replaces it.
-  local project = "· " .. vim.fs.basename(root)
+  local repo = vim.fs.basename(root) .. " (1)"
   key("r")
   wait_for(function()
     local lines = api.nvim_buf_get_lines(0, 0, -1, false)
     for line, value in ipairs(lines) do
-      if value == "● " .. session.name and vim.endswith(lines[line + 1], project) then
+      if value == "● " .. session.name and lines[line - 1] == repo then
         api.nvim_win_set_cursor(0, { line, 0 })
+        vim.cmd("normal! zv")
         return true
       end
     end
