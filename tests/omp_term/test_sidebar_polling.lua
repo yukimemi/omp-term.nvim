@@ -747,6 +747,37 @@ T["finds local repositories while a share does not answer"] = function()
   eq(vim.fn.foldclosed(vim.fn.search("^app (2)$", "cw")), -1)
 end
 
+T["leaves the only libuv worker to the history"] = function()
+  local threads = vim.env.UV_THREADPOOL_SIZE
+  vim.env.UV_THREADPOOL_SIZE = "1"
+  test.finally(function()
+    vim.env.UV_THREADPOOL_SIZE = threads
+  end)
+  local stat, stalled = mock_uv.fs_stat, {}
+  mock_uv.fs_stat = function(path, callback)
+    if callback and path:find("stalled", 1, true) then
+      -- A lookup on an unresponsive share would take the only worker.
+      stalled[#stalled + 1] = path
+      return true
+    end
+    return stat(path, callback)
+  end
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = vim.json.encode({
+      hosts = { { instanceId = "one", cwd = "//stalled/share/work", sessionName = "Away" } },
+    }),
+  })
+  transcript("saved", "Saved history")
+  press("r")
+  while #leases > 0 do
+    finish(leases, lease_ok)
+  end
+  eq(sidebar_text():find("○ Saved history", 1, true) ~= nil, true)
+  eq(stalled, {})
+end
+
 T["follows a repository moved while the sidebar knows its old location"] = function()
   local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
   local before, after = base .. "/old/me/app", base .. "/new/me/app"

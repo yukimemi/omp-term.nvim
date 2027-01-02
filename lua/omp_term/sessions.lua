@@ -12,9 +12,9 @@ local looking, lookups = {}, {}
 -- Directory -> the root it had, while a moved repository makes it look again.
 local rechecks = {}
 -- Volumes with a lookup in progress. An unresponsive share holds one libuv worker per volume at most,
--- and the lookups together leave one worker for reading the history.
+-- and the lookups together leave one worker for reading the history: with a single worker, nothing is looked up.
 local busy, running = {}, 0
-local LOOKUPS = math.max(1, (tonumber(vim.env.UV_THREADPOOL_SIZE) or 4) - 1)
+local LOOKUPS = (tonumber(vim.env.UV_THREADPOOL_SIZE) or 4) - 1
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -365,6 +365,11 @@ end
 
 --- Look a directory up in the background; the callbacks waiting on it run when it is done.
 function lookup(cwd)
+  if LOOKUPS < 1 then
+    -- Every directory stands for itself.
+    repos[cwd] = false
+    return {}
+  end
   if not looking[cwd] then
     looking[cwd] = {}
     lookups[#lookups + 1] = cwd
@@ -381,8 +386,8 @@ end
 ---@return string root
 ---@return boolean known
 function M.repo(cwd, on_found)
+  local waiting = repos[cwd] == nil and lookup(cwd)
   if repos[cwd] == nil then
-    local waiting = lookup(cwd)
     if on_found and not vim.tbl_contains(waiting, on_found) then
       waiting[#waiting + 1] = on_found
     end
