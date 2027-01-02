@@ -209,6 +209,29 @@ function M.transcript_id(path)
   return session and session.id
 end
 
+---@param profile string?
+---@return string
+local function data_dir(profile)
+  local dir = require("omp_term").config.sessions_dir
+  return vim.fn.fnamemodify(dir and vim.fn.expand(dir) or storage("data", profile), ":p")
+end
+
+--- Look a saved session up by its ID.
+---@param id string
+---@param profile string the profile its omp was started with
+---@return table?
+function M.find(id, profile)
+  local root, suffix = data_dir(profile), "_" .. id .. ".jsonl"
+  for name, kind in vim.fs.dir(root, { depth = 2 }) do
+    if kind == "file" and vim.endswith(name, suffix) then
+      local session = read(vim.fs.joinpath(root, name), sync)
+      if session and session.id == id then
+        return session
+      end
+    end
+  end
+end
+
 --- Scan beyond the title window without reading or decoding an unbounded JSONL entry.
 local function read_conversation(fd, checkpoint)
   local complete = true
@@ -462,8 +485,7 @@ end
 
 local function collect(excluded, checkpoint, probe)
   local config = require("omp_term").config
-  local root = config.sessions_dir and vim.fn.expand(config.sessions_dir) or storage("data")
-  root = vim.fn.fnamemodify(root, ":p")
+  local root = data_dir()
   local candidates = {}
   local ids = {}
   local function scan(dir, buckets)

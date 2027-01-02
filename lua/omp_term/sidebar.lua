@@ -25,11 +25,13 @@ local request_reconcile, visible
 local redraw = true
 local status_pending, manual_poll_view = false, nil
 local backoff = 1
-local published_hosts = {}
+-- Sessions published at the last poll, and whether that poll worked.
+local published_hosts, published_known = {}, false
 -- instanceId -> status in the last successful poll (nil before the first one), and when a turn was seen to end.
 local statuses, finished = nil, {}
 local detached_visits = {}
 local jump_pending = false
+local poll_waiters = {}
 local status_hl = {
   ["input required"] = "DiagnosticWarn",
   busy = "DiagnosticInfo",
@@ -55,16 +57,16 @@ local magi_group_of = {
 }
 local ns = api.nvim_create_namespace("omp_term_sessions")
 
--- nvim_get_proc costs about 0.1 s per call on Windows, and a live process keeps its parent: published pid -> root
--- pid -> whether the first descends from the second. Kept only for pids omp still publishes, so a pid reused after
--- its process ended starts over.
+-- nvim_get_proc costs about 0.1 s per call on Windows, and a live process keeps its parent: published pid -> its
+-- ancestors, each with the number of steps up to it, as far as they are known. Kept only for pids omp still publishes,
+-- so a pid reused after its process ended starts over.
 local ancestry = {}
 local parents, requested_pids, missing_parents = {}, {}, {}
 local ancestry_pending
 local ancestry_waiters = {}
 
 local function update_status(res)
-  published_hosts = {}
+  published_hosts, published_known = {}, false
   parents, requested_pids = {}, {}
   if res.code ~= 0 then
     return false
@@ -85,28 +87,57 @@ local function update_status(res)
       ancestry[pid] = nil
     end
   end
+  published_known = true
   return true
 end
 
-local function descendant(pid, root)
-  local known = ancestry[pid]
-  if known and known[root] ~= nil then
-    return known[root]
+--- How many steps above a published process its ancestor is; nil when it is not one, or not known to be.
+local function distance(pid, root)
+  local chain = ancestry[pid]
+  if not chain then
+    chain = { steps = { [pid] = 0 }, top = pid, complete = false }
+    ancestry[pid] = chain
   end
-  local cur, seen = pid, {}
-  while cur > 0 and cur ~= root and not seen[cur] do
-    seen[cur] = true
-    cur = parents[tostring(cur)]
-    if not cur then
-      if not requested_pids[pid] then
-        missing_parents[pid] = true
-      end
-      return false
+  -- Keep all there is, not only the way to this root: `parents` lasts until the next poll.
+  local parent = parents[tostring(chain.top)]
+  while parent and not chain.complete do
+    if parent <= 0 or chain.steps[parent] then
+      chain.complete = true
+    else
+      chain.steps[parent] = chain.steps[chain.top] + 1
+      chain.top = parent
+      parent = parents[tostring(parent)]
     end
   end
-  ancestry[pid] = known or {}
-  ancestry[pid][root] = cur == root
-  return cur == root
+  if not chain.steps[root] and not chain.complete and not requested_pids[pid] then
+    missing_parents[pid] = true
+  end
+  return chain.steps[root]
+end
+
+local function descendant(pid, root)
+  return distance(pid, root) ~= nil
+end
+
+--- The session of the omp a console started as `pid`. omp runs as the direct child of its own launcher and publishes
+--- that child. This goes before the session ID: an omp started inside the session inherits its terminal identifier and
+--- takes over the breadcrumb the ID is read from.
+local function launched(pid)
+  for _, h in ipairs(published_hosts) do
+    if h.pid == pid then
+      return nil
+    end
+  end
+  local child
+  for _, h in ipairs(published_hosts) do
+    if type(h.pid) == "number" and distance(h.pid, pid) == 1 then
+      if child then
+        return nil
+      end
+      child = h
+    end
+  end
+  return child
 end
 
 local function published(item)
@@ -121,7 +152,14 @@ local function published(item)
       pid = result
     end
   end
-  return attach.find_host(published_hosts, pid, item.session and item.session.id, descendant)
+  return pid and (launched(pid) or attach.find_host(published_hosts, pid, item.session and item.session.id, descendant))
+    or nil
+end
+
+--- Whether an item that matches nothing here may still be one of ours: its ancestors could not be read.
+local function unverified(item)
+  local chain = not item.console and not item.host and item.collab and ancestry[item.collab.pid]
+  return chain and not chain.complete or false
 end
 
 local function status(h)
@@ -189,14 +227,18 @@ local function running(items)
     end
   end
   local function add(item)
+    local h = published(item)
     local s = item.session
+    -- The process tells which session it runs; its breadcrumb can name one of an omp that was started inside it.
+    if h and s and s.id and type(h.sessionId) == "string" and h.sessionId ~= "" and h.sessionId ~= s.id then
+      s, item.session = nil, nil
+    end
     if s then
       paths[sessions.path_key(s.path)] = item
       if s.id then
         ids[s.id] = true
       end
     end
-    local h = published(item)
     if not h and s and s.collab_parent then
       h = by_session[s.collab_parent] or nil
       if h then
@@ -668,11 +710,12 @@ local function resolve_ancestry(view)
 end
 
 --- Match the published sessions with this editor's consoles and hosts, with or without a sidebar.
----@param callback fun(list: table[])
+---@param callback fun(list: table[], items: table[]) `items` are the consoles and hosts alone, all of them
 local function locate(callback)
   local function match()
     missing_parents = {}
-    local list = running(local_items())
+    local items = local_items()
+    local list = running(items)
     if next(missing_parents) then
       -- Each poll asks for a pid once, so this ends even if its parents stay unknown.
       resolve_ancestry()
@@ -681,7 +724,7 @@ local function locate(callback)
         return
       end
     end
-    callback(list)
+    callback(list, items)
   end
   sessions.resolve_active(local_items(), function(result)
     local_sessions = result or local_sessions
@@ -755,6 +798,11 @@ local function poll()
       locate(function(list)
         attend(list, events, jumping)
       end)
+    end
+    local waiters = poll_waiters
+    poll_waiters = {}
+    for _, waiter in ipairs(waiters) do
+      waiter()
     end
   end
   local ok = pcall(vim.system, { omp.exe(), "collab", "list", "--json" }, { text = true, timeout = 5000 }, function(res)
@@ -1046,7 +1094,11 @@ end
 
 attend = function(list, events, jumping)
   local target = jumping and next_item(list)
-  if target then
+  if target and unverified(target) then
+    -- Joining a session of this editor would open a second copy of it.
+    target = nil
+    vim.notify("omp: could not check whether the waiting session is already open here", vim.log.levels.WARN)
+  elseif target then
     show(target)
   elseif jumping then
     vim.notify("omp: no other session is waiting", vim.log.levels.INFO)
@@ -1396,6 +1448,24 @@ end
 --- Jump to the next session waiting for the user.
 function M.next_waiting()
   jump_pending = true
+  if not status_pending then
+    poll()
+  end
+end
+
+--- Find out which session each console and persistent host runs. A published session tells it by its process; the
+--- others are known by their breadcrumb only.
+---@param callback fun(items: table[], checked: boolean) `checked` is false when published sessions could not be matched
+function M.identify(callback)
+  poll_waiters[#poll_waiters + 1] = function()
+    locate(function(list, items)
+      local checked = published_known
+      for _, item in ipairs(list) do
+        checked = checked and not unverified(item)
+      end
+      callback(items, checked)
+    end)
+  end
   if not status_pending then
     poll()
   end
