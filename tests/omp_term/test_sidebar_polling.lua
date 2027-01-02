@@ -855,6 +855,28 @@ T["notifies once per change without a sidebar or focus, and only when enabled"] 
   eq({ attempts, timers[1].due }, { 5, nil })
 end
 
+T["passes a timeout per kind of notification, and none when unset"] = function()
+  local timeouts = {}
+  vim.notify = function(message, _, opts)
+    timeouts[message] = opts == nil and "default" or opts.timeout
+  end
+  omp.setup({ notify = true, notify_timeout = 5000 })
+  flush()
+  eq(vim.tbl_count(timeouts), 1)
+  timeouts = {}
+  publish({ "a", "busy" }, { "b", "busy" })
+  advance(10000)
+  publish({ "a", "input" }, { "b", "idle" })
+  eq(timeouts, { ["omp: a needs your input"] = "default", ["omp: b finished"] = "default" })
+
+  omp.config.notify_timeout = { input = 15000, finished = 8000 }
+  advance(10000)
+  publish({ "a", "busy" }, { "b", "busy" })
+  advance(10000)
+  publish({ "a", "input" }, { "b", "idle" })
+  eq(timeouts, { ["omp: a needs your input"] = 15000, ["omp: b finished"] = 8000 })
+end
+
 T["keeps quiet about the console under the cursor and jumps to input before finished sessions"] = function()
   local c = assert(console.open(terminal_cmd, root))
   terminal_job = c.job

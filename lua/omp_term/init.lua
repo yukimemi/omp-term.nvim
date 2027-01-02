@@ -21,6 +21,7 @@ local DEFAULT_POLL_INTERVAL = 10000
 ---@field sessions_limit integer maximum number of saved sessions in the sidebar
 ---@field sessions_poll_interval integer positive Collab polling interval in milliseconds (default 10000)
 ---@field notify boolean notify when a published session starts waiting for input or finishes its turn
+---@field notify_timeout { input: integer?, finished: integer? } ms passed to `vim.notify` as `timeout`; unset leaves it to the notifier
 ---@field deck boolean discover same-user omp-deck listeners on this machine
 ---@field deck_url string? trusted omp-deck HTTP(S) base URL; overrides local discovery
 ---@field magi boolean discover Magi web chats from the active local MAGI_HOME
@@ -46,6 +47,7 @@ M.config = {
   sessions_limit = 100,
   sessions_poll_interval = DEFAULT_POLL_INTERVAL,
   notify = false,
+  notify_timeout = {},
   deck = false,
   deck_url = nil,
   magi = false,
@@ -61,6 +63,13 @@ function M.setup(opts)
     M.config.sessions_poll_interval = DEFAULT_POLL_INTERVAL
     vim.notify(
       "omp: sessions_poll_interval must be a positive integer in milliseconds; using 10000",
+      vim.log.levels.WARN
+    )
+  end
+  if type(M.config.notify_timeout) ~= "table" then
+    M.config.notify_timeout = {}
+    vim.notify(
+      "omp: notify_timeout must be a table such as { input = 15000, finished = 8000 }; ignoring it",
       vim.log.levels.WARN
     )
   end
