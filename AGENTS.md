@@ -464,3 +464,7 @@ fails every night and no template update ever reaches the repo.
   `textoff` is only right after a redraw: measure it in the decoration provider's `on_end`, never elsewhere.
 - The host drops output from before the last full clear (`CSI 2 J` `CSI 3 J`): none of it can show any more. The
   title and the modes set before it are kept.
+- A rewrite can be longer than the replay log. What is left of it repaints the whole screen, so the host does not ask
+  for another one before the next attach; doing so would fill the log again every time.
+- omp can pause for more than a second in the middle of a rewrite. A full repaint (`CSI H`) or a run of lines soon
+  after the console stopped collecting therefore makes it collect again.

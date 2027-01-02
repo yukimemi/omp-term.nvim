@@ -13,6 +13,8 @@ local LOG_LIMIT = 4 * 1024 * 1024
 -- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).
 local REPAINT_DELAY = 100
 local CLEAR_ALL = "\27[2J\27[3J"
+-- ConPTY starts each screen it repaints as a whole with this.
+local FULL_REPAINT = vim.fn.has("win32") == 1 and "\27[H"
 
 -- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
 -- only replays correctly at the size it was written for.
@@ -196,7 +198,15 @@ local function trim()
   if excess > 0 then
     drop_bytes(join(segs[1]):find("\n", excess, true) or segs[1].bytes)
   end
+  -- A rewrite longer than the limit ends up here as well. Asking omp for another one would not help: the output that is
+  -- left repaints the whole screen.
   repaint_needed = true
+  for _, seg in ipairs(segs) do
+    if FULL_REPAINT and join(seg):find(FULL_REPAINT, 1, true) then
+      repaint_needed = false
+      break
+    end
+  end
 end
 
 local function repaint()

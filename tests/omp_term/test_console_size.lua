@@ -491,6 +491,41 @@ T["a long rewrite only shows complete screens"] = function()
   eq({ partial = false, complete = true }, seen)
 end
 
+T["a rewrite that pauses is collected again when it goes on"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY splits a rewrite into partial screens")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  vim.wait(1500)
+  local held = child.lua(
+    [[
+    local buf = ...
+    local console = require("omp_term.console")
+    local c, held = console.get(buf), {}
+    console.relay(buf, "\27[2J\27[3J")
+    vim.wait(1500, function() return not c.held end, 20)
+    held[1] = c.held ~= nil
+    console.relay(buf, "\27[Hhalf-written")
+    held[2] = c.held ~= nil
+    vim.wait(1500, function() return not c.held end, 20)
+    console.relay(buf, "a line\r\n")
+    held[3] = c.held ~= nil
+    console.relay(buf, ("many lines\r\n"):rep(20))
+    held[4] = c.held ~= nil
+    vim.wait(1500, function() return not c.held end, 20)
+    -- Long after the rewrite, a full repaint is normal output.
+    c.paused.quiet = c.paused.quiet - 6000
+    console.relay(buf, "\27[Hnormal")
+    held[5] = c.held ~= nil
+    return held
+  ]],
+    { buf }
+  )
+  eq({ false, true, false, true, false }, held)
+end
+
 T["a scrollback clear split across two reads still starts a rewrite"] = function()
   if vim.fn.has("win32") == 0 then
     test.skip("only ConPTY splits a rewrite into partial screens")
