@@ -80,13 +80,21 @@ function M.setup(opts)
   end
 end
 
-function M.open_window()
+local function run_opener()
   local sidebar = package.loaded["omp_term.sidebar"]
   if sidebar then
     sidebar.open_content(M.config.opener)
   else
     vim.cmd(M.config.opener)
   end
+end
+
+function M.open_window()
+  local leave_prompt = require("omp_term.chat_buffer").leave_prompt
+  leave_prompt()
+  run_opener()
+  -- An opener such as `wincmd p` goes straight back to the prompt.
+  leave_prompt()
 end
 
 ---@return string

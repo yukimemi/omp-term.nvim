@@ -436,6 +436,7 @@ local function open(url, id, session)
     }
     chats[key] = c
     transcripts[c.buf] = c
+    vim.b[c.buf].omp_transcript = true
     api.nvim_buf_set_lines(c.buf, 0, -1, false, { "", "" })
     status(c, "connecting…")
     local function command(buf, name, fn)
@@ -469,6 +470,7 @@ local function open(url, id, session)
         api.nvim_buf_delete(c.draft, { force = true })
       end
       c.draft = chat_buffer.scratch("omp-deck-prompt")
+      vim.b[c.draft].omp_prompt_for = c.buf
       command(c.draft, "OmpDeckSend", save)
       if require("omp_term").config.keymaps then
         vim.keymap.set("n", "<CR>", save, { buffer = c.draft })

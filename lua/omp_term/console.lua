@@ -31,6 +31,8 @@ local M = {}
 ---@field stop integer loop time (ms) to give up
 ---@field rewriting boolean? omp has cleared the scrollback
 
+local chat_buffer = require("omp_term.chat_buffer")
+
 ---@type table<integer, OmpConsole>
 local consoles = {}
 local last_buf
@@ -94,13 +96,6 @@ function M.prompt_win(c)
   local win = c.prompt_win
   if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == c.prompt_buf then
     return win
-  end
-end
-
-local function close_orphan_prompt(c)
-  local pw = M.prompt_win(c)
-  if pw and not win_in_tab(c.buf, vim.api.nvim_win_get_tabpage(pw)) then
-    pcall(vim.api.nvim_win_close, pw, true)
   end
 end
 
@@ -559,28 +554,13 @@ local function ensure_autocmds()
       end
     end,
   })
-  -- The prompt split only makes sense next to its console.
-  vim.api.nvim_create_autocmd("WinClosed", {
-    group = augroup,
-    callback = function()
-      vim.schedule(function()
-        for _, c in pairs(consoles) do
-          close_orphan_prompt(c)
-        end
-      end)
-    end,
-  })
 end
 
 ---@param buf integer?
 ---@param win integer? reuse this window while it exists
 local function open_window(buf, win)
-  local owner
-  if win and vim.api.nvim_win_is_valid(win) then
-    local previous = vim.api.nvim_win_get_buf(win)
-    owner = consoles[previous] or consoles[vim.b[previous].omp_console]
-  else
-    owner = consoles[vim.api.nvim_get_current_buf()] or consoles[vim.b.omp_console]
+  if not (win and vim.api.nvim_win_is_valid(win)) then
+    local owner = consoles[vim.api.nvim_get_current_buf()] or consoles[vim.b.omp_console]
     local owner_win = owner and M.win_of(owner.buf)
     if owner_win then
       vim.api.nvim_set_current_win(owner_win)
@@ -590,9 +570,7 @@ local function open_window(buf, win)
   end
   buf = buf or vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(win, buf)
-  if owner then
-    close_orphan_prompt(owner)
-  end
+  chat_buffer.close_orphan_prompts()
   return win, buf
 end
 
@@ -668,6 +646,7 @@ end
 ---@param c OmpConsole
 local function register(c)
   consoles[c.buf] = c
+  vim.b[c.buf].omp_transcript = true
   last_buf = c.buf
   if neovide_redraw_enabled() then
     vim.api.nvim_buf_attach(c.buf, false, {

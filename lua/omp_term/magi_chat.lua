@@ -511,6 +511,7 @@ local function new_chat(scope, row, scoped)
   }
   scoped[row.id] = c
   transcripts[c.buf] = c
+  vim.b[c.buf].omp_transcript = true
   api.nvim_buf_set_lines(c.buf, 0, -1, false, { "", "" })
   header(c)
 
@@ -522,6 +523,7 @@ local function new_chat(scope, row, scoped)
       api.nvim_buf_delete(c.draft, { force = true })
     end
     c.draft = chat.scratch("omp-magi-prompt")
+    vim.b[c.draft].omp_prompt_for = c.buf
     local function save()
       submit(c)
     end

@@ -88,6 +88,7 @@ local function ensure_buf(c)
   vim.bo[pb].swapfile = false
   vim.bo[pb].filetype = "omp-prompt"
   vim.b[pb].omp_console = c.buf
+  vim.b[pb].omp_prompt_for = c.buf
   set_keymaps(pb)
   c.prompt_buf = pb
   return pb
