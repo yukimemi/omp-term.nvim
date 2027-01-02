@@ -307,6 +307,24 @@ local function find_repo(cwd, fs)
   end
 end
 
+--- Look a directory up in the background; the callbacks waiting on it run when it is done.
+local function lookup(cwd)
+  local waiting = looking[cwd]
+  if not waiting then
+    waiting = {}
+    looking[cwd] = waiting
+    run(function()
+      find_repo(cwd, async)
+    end, function()
+      looking[cwd] = nil
+      for _, callback in ipairs(waiting) do
+        callback()
+      end
+    end)
+  end
+  return waiting
+end
+
 --- The repository a directory belongs to, or the directory itself outside one.
 --- A removed worktree no longer links to its repository, but worktree tools put <owner>/<name> in its path.
 --- The lookup never blocks: an unknown directory stands for itself until `on_found` reports it is known.
@@ -316,19 +334,7 @@ end
 ---@return boolean known
 function M.repo(cwd, on_found)
   if repos[cwd] == nil then
-    local waiting = looking[cwd]
-    if not waiting then
-      waiting = {}
-      looking[cwd] = waiting
-      run(function()
-        find_repo(cwd, async)
-      end, function()
-        looking[cwd] = nil
-        for _, callback in ipairs(waiting) do
-          callback()
-        end
-      end)
-    end
+    local waiting = lookup(cwd)
     if on_found and not vim.tbl_contains(waiting, on_found) then
       waiting[#waiting + 1] = on_found
     end
@@ -471,9 +477,10 @@ local function collect(excluded, checkpoint, probe)
         candidate.session = session
         reads[candidate.path] = candidate
         -- Look again where there was no repository: one may have been created since.
+        -- In the background, so a slow directory never holds the history back.
         if not repos[session.cwd] and not looked_up[session.cwd] then
           looked_up[session.cwd] = true
-          find_repo(session.cwd, async)
+          lookup(session.cwd)
         end
         if held and held[session.id] then
           live[#live + 1] = session
