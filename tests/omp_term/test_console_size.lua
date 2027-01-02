@@ -603,7 +603,14 @@ T["a rewrite without a complete screen is rendered after the limit"] = function(
 end
 
 T["the host asks for a repaint only if the trimmed log leaves older rows on the screen"] = test.new_set({
-  parametrize = { { "lines", false }, { "updates", true }, { "alternate", true } },
+  parametrize = {
+    { "lines", false },
+    { "updates", true },
+    { "alternate", true },
+    { "margins", true },
+    { "dropped margins", true },
+    { "reset margins", false },
+  },
 })
 
 T["the host asks for a repaint only if the trimmed log leaves older rows on the screen"]["output"] = function(
@@ -618,9 +625,14 @@ T["the host asks for a repaint only if the trimmed log leaves older rows on the 
   local fixture = [[lua
     local kind, text = %q, ("x"):rep(70)
     if kind == "alternate" then io.write("\27[?1049h") end
+    if kind ~= "lines" and kind ~= "alternate" then io.write("\27[1;1Hheader") end
+    if kind == "dropped margins" or kind == "reset margins" then io.write("\27[2;24r") end
     for i = 1, 70000 do
-      io.write(kind == "updates" and ("\27[5;1H" .. text) or (text .. "\r\n"))
+      local update = kind == "updates" or kind == "margins"
+      io.write(update and ("\27[5;1H" .. text) or (text .. "\r\n"))
     end
+    if kind == "margins" then io.write("\27[2;24r\27[24;1H" .. ("\r\n"):rep(48)) end
+    if kind == "reset margins" then io.write("\27[r\27[24;1H" .. ("\r\n"):rep(48)) end
     if kind == "alternate" then io.write("\27[?1049l") end
     io.flush()
     vim.fn.writefile({}, %q)
