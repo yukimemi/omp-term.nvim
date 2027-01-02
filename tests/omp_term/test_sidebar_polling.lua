@@ -691,6 +691,16 @@ T["keeps the sidebar's window options out of windows split from it"] = function(
   eq(options(), expected)
 end
 
+T["opens with double-width ambiguous characters"] = function()
+  vim.o.ambiwidth = "double"
+  test.finally(function()
+    vim.o.ambiwidth = "single"
+  end)
+  vim.cmd.OmpSessions()
+  eq(vim.bo.filetype, "omp-sessions")
+  eq(vim.wo.fillchars:match("foldsep:([^,]*)"), "|")
+end
+
 T["keeps notes colored after a colorscheme drops a definition made before the sidebar loaded"] = function()
   -- A child of its own: the default link must not have been set before.
   local child = test.new_child_neovim()
