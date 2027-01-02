@@ -344,6 +344,19 @@ T["the hidden window follows the gutter and goes away when the split fails"] = f
   eq(width - 3, hidden_width())
 end
 
+T["the prompt opens over a collapsed console window"] = function()
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  child.type_keys([[<C-\><C-n>]])
+  child.o.winminheight = 0
+  local win = child.api.nvim_get_current_win()
+  child.cmd("new | wincmd _")
+  eq(0, child.api.nvim_win_get_height(win))
+  local open = [[(pcall(require("omp_term.prompt").open, require("omp_term.console").get(...)))]]
+  eq(true, child.lua_get(open, { buf }))
+end
+
 T["attaching keeps the host's width in a slightly wider window"] = function()
   if vim.fn.has("win32") == 0 then
     test.skip("only ConPTY makes omp rewrite its transcript after a resize")

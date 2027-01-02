@@ -321,7 +321,7 @@ local function render(view, list, paths, ids)
     local shown = false
     if c then
       for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
-        if api.nvim_win_get_buf(win) == c.buf then
+        if win ~= c.height_win and api.nvim_win_get_buf(win) == c.buf then
           shown = true
           break
         end

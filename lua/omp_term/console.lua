@@ -213,13 +213,13 @@ end
 --- wide as the console's text, so the terminal keeps its size when it is briefly the only window on the buffer.
 ---@param c OmpConsole
 ---@param info table? getwininfo() of the console window; nil to follow the visible windows again
----@param height integer?
+---@param height integer? nil or less than 1 to follow the visible windows again
 local function keep_height(c, info, height)
   local win = c.height_win
   if win and not vim.api.nvim_win_is_valid(win) then
     win = nil
   end
-  if not info or not height then
+  if not info or not height or height < 1 then
     c.height_win = nil
     if win then
       pcall(vim.api.nvim_win_close, win, true)
