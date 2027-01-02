@@ -5,7 +5,8 @@ local HEADER = 32768
 -- Reuse active prefixes while the bytes read cannot have changed.
 local active_reads, crumbs = {}, {}
 -- Directory -> root of its git repository, or false outside one; "owner/name" -> root of that repository.
-local repos, slugs = {}, {}
+-- `removed` holds the directories that no longer exist.
+local repos, slugs, removed = {}, {}, {}
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -273,14 +274,15 @@ end
 local function find_repo(cwd, fs)
   local dir = vim.fs.normalize(vim.fs.abspath(cwd))
   while true do
-    local link = vim.fs.joinpath(dir, ".git")
+    -- Not vim.fs.joinpath(): it drops a slash from the leading `//` of a UNC path.
+    local link = dir .. "/.git"
     local stat = fs(uv.fs_stat, link)
     if stat then
       if stat.type == "file" then
         -- A linked worktree belongs to the repository that owns it; a submodule is one of its own.
         local target = vim.fs.normalize((prefix(link, fs) or ""):match("^gitdir: ([^\r\n]+)") or "")
         if not target:match("^%a:") and target:sub(1, 1) ~= "/" then
-          target = vim.fs.normalize(vim.fs.joinpath(dir, target))
+          target = vim.fs.normalize(dir .. "/" .. target)
         end
         local common = target:match("^(.+)/worktrees/[^/]+$")
         dir = common and (common:match("^(.+)/%.git$") or common) or dir
@@ -295,6 +297,7 @@ local function find_repo(cwd, fs)
     end
     local parent = vim.fs.dirname(dir)
     if parent == dir then
+      removed[cwd] = fs(uv.fs_stat, cwd) == nil or nil
       repos[cwd] = false
       return
     end
@@ -313,13 +316,15 @@ function M.repo(cwd)
   if repos[cwd] then
     return repos[cwd]
   end
-  local parent
-  for part in M.path_key(cwd):gmatch("[^/]+") do
-    local root = parent and slugs[parent .. "/" .. part]
-    if root then
-      return root
+  if removed[cwd] then
+    local parent
+    for part in M.path_key(cwd):gmatch("[^/]+") do
+      local root = parent and slugs[parent .. "/" .. part]
+      if root then
+        return root
+      end
+      parent = part
     end
-    parent = part
   end
   return vim.fs.normalize(cwd)
 end

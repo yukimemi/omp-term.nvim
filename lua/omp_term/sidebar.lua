@@ -1028,7 +1028,8 @@ local function reset_window_options()
   vim.cmd("setlocal foldenable< foldmethod< foldtext< foldcolumn< fillchars< winhighlight<")
 end
 
--- 'fillchars' takes only single-cell characters; 'ambiwidth' or setcellwidths() can widen a glyph.
+-- 'fillchars' takes only single-cell characters, and setcellwidths() can widen any glyph. The preferred ones do not
+-- depend on 'ambiwidth', which could not be changed while the sidebar is open otherwise.
 local function fill_char(glyph, fallback)
   return vim.fn.strdisplaywidth(glyph) == 1 and glyph or fallback
 end
@@ -1051,7 +1052,7 @@ local function set_sidebar_window_options(win)
   opts.fillchars = ("foldopen:%s,foldclose:%s,foldsep:%s,fold: ,eob: "):format(
     fill_char("▾", "-"),
     fill_char("▸", "+"),
-    fill_char("│", "|")
+    fill_char("╎", "|")
   )
   opts.winhighlight = "Folded:Normal"
 end

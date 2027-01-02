@@ -87,10 +87,11 @@ The opener runs from the original window when available, including floats, and r
 `tabnew` opens a tab, `only` closes other windows, and a command such as `enew!` can discard unsaved edits.
 
 Running and History are trees grouped by git repository, the most recently used first in History. Linked worktrees
-belong to their repository, and so do removed ones whose path contains `<owner>/<repo>`; their rows also name the
-worktree. A session started outside a repository is listed under its directory. Only the repository you are in is open
-at first: that of the console under the cursor, or of the current directory. The header of a repository shows how many
-sessions it has, `★` if one is marked, and `input required` or `busy` if one is running so.
+belong to their repository. So do removed ones whose path contains the `<owner>/<repo>` of a repository with listed
+sessions. Their rows also name the worktree. A session started outside a repository is listed under its directory. Only
+the repository you are in is open at first: that of the console under the cursor, or of the current directory. The
+header of a repository shows how many sessions it has, `★` if one is marked, and `input required` or `busy` if one is
+running so.
 
 Repositories are ordinary folds: `za`, `zR`, `zM` and your own fold mappings work, and a `/` search opens the
 repository it lands in.

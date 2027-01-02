@@ -588,7 +588,8 @@ end
 T["groups sessions by repository, folding all but the current one"] = function()
   local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
   local app, other = base .. "/src/me/app", base .. "/src/me/other"
-  local linked, plain = base .. "/wt/me/app/linked", base .. "/plain"
+  -- Outside git, and not a removed worktree although its path looks like one.
+  local linked, plain = base .. "/wt/me/app/linked", base .. "/archive/me/app/plain"
   for _, dir in ipairs({ app .. "/.git", other .. "/.git", linked, plain }) do
     vim.fn.mkdir(dir, "p")
   end
@@ -691,14 +692,21 @@ T["keeps the sidebar's window options out of windows split from it"] = function(
   eq(options(), expected)
 end
 
-T["opens with double-width ambiguous characters"] = function()
-  vim.o.ambiwidth = "double"
+T["opens with widened glyphs and lets 'ambiwidth' change meanwhile"] = function()
   test.finally(function()
+    vim.fn.setcellwidths({})
     vim.o.ambiwidth = "single"
   end)
   vim.cmd.OmpSessions()
+  vim.o.ambiwidth = "double"
+  vim.cmd.OmpSessions()
+  vim.cmd.OmpSessions()
   eq(vim.bo.filetype, "omp-sessions")
-  eq(vim.wo.fillchars:match("foldsep:([^,]*)"), "|")
+  vim.cmd.OmpSessions()
+  vim.fn.setcellwidths({ { 0x25a0, 0x25ff, 2 } })
+  vim.cmd.OmpSessions()
+  eq(vim.bo.filetype, "omp-sessions")
+  eq(vim.wo.fillchars:match("foldclose:([^,]*)"), "+")
 end
 
 T["keeps notes colored after a colorscheme drops a definition made before the sidebar loaded"] = function()
