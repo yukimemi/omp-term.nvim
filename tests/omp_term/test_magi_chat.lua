@@ -214,6 +214,73 @@ T["lists Magi status and loads older chats with the advertised cursor"] = functi
   eq(has(side, "Older Magi chats"), false)
 end
 
+T["groups Magi chats by status, folding only the finished ones"] = function()
+  omp.setup({ magi_url = base })
+  local side = sidebar()
+  local data = { rows = {} }
+  for i, kind in ipairs({
+    "closed",
+    "working",
+    "needs_owner",
+    "completed",
+    "new_status",
+    "idle",
+    "on_hold",
+    "waiting",
+    "needs_attention",
+  }) do
+    data.rows[i] = { id = kind, title = { text = kind }, repo = "/work/project", chat_status = { kind = kind } }
+  end
+  respond(request("/api/talks/page"), 200, data)
+  wait_for(function()
+    return has(side, "Done (2)") and lines(side)[#lines(side)] == "  (none)"
+  end)
+
+  local function line_of(text)
+    for i, line in ipairs(lines(side)) do
+      if line == text then
+        return i
+      end
+    end
+    error("missing line " .. text)
+  end
+  local function closed(text)
+    return vim.fn.foldclosed(line_of(text)) ~= -1
+  end
+  local order = vim.tbl_filter(function(line)
+    return line:find("^◇") or line:find("^%S.* %(%d%)$")
+  end, lines(side))
+  eq(order, {
+    "Needs you (3)",
+    "◇ needs_owner",
+    "◇ on_hold",
+    "◇ needs_attention",
+    "Active (4)",
+    "◇ working",
+    "◇ new_status",
+    "◇ idle",
+    "◇ waiting",
+    "Done (2)",
+    "◇ closed",
+    "◇ completed",
+  })
+  eq({ closed("Needs you (3)"), closed("Active (4)"), closed("Done (2)") }, { false, false, true })
+
+  -- A chat that finishes joins the folded group; opened and closed groups stay as they were left.
+  select_row("Needs you (3)")
+  eq(closed("◇ on_hold"), true)
+  data.rows[2].chat_status.kind = "completed"
+  key("r")
+  respond(request("/api/talks/page"), 200, data)
+  wait_for(function()
+    return has(side, "Done (3)")
+  end)
+  eq({ closed("◇ on_hold"), closed("◇ idle"), closed("◇ working") }, { true, false, true })
+  select_row("Done (3)")
+  eq(closed("◇ working"), false)
+  eq(api.nvim_get_current_buf(), side)
+end
+
 T["opens the selected Magi conversation in the browser from the sidebar and transcript"] = function()
   omp.setup({ magi_url = base .. "/" })
   local opened = {}
@@ -252,10 +319,10 @@ T["updates the highlighted Magi status even when the row text stays the same"] =
   local side = sidebar()
   local data = page()
   local row = data.rows[1]
-  row.chat_status.reason = "Completed"
+  row.chat_status.reason = "On hold"
   respond(request("/api/talks/page"), 200, data)
   wait_for(function()
-    return has(side, "project · Decision needed · Completed")
+    return has(side, "project · Decision needed · On hold")
   end)
   local function highlighted(group)
     local ns = api.nvim_get_namespaces().omp_term_sessions
@@ -273,11 +340,11 @@ T["updates the highlighted Magi status even when the row text stays the same"] =
   end)
   local before = lines(side)
   row.repo = "project · Decision needed"
-  row.chat_status = { kind = "completed" }
+  row.chat_status = { kind = "on_hold" }
   key("r")
   respond(request("/api/talks/page"), 200, data)
   wait_for(function()
-    return highlighted("DiagnosticOk") == "Completed"
+    return highlighted("DiagnosticHint") == "On hold"
   end)
   eq(highlighted("DiagnosticWarn"), nil)
   wait_for(function()

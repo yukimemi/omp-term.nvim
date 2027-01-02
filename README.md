@@ -108,7 +108,7 @@ transcript yet cannot be discovered this way.
 
 | Key | Action |
 | --- | --- |
-| `<CR>` | Focus a console, join a Collab host, open a Magi or deck Direct chat, or resume a saved session; on a repository, open or close it |
+| `<CR>` | Focus a console, join a Collab host, open a Magi or deck Direct chat, or resume a saved session; on the header of a group, open or close it |
 | `gx` | Open the selected Magi or deck Direct conversation in the default browser |
 | `a` | Start a new console |
 | `c` | Write a note on the session, shown under its row; an empty one removes it |
@@ -140,7 +140,10 @@ It uses the advertised address and port and never starts Magi. If discovery find
 to choose one. An explicit `magi_url` must be a trusted HTTP(S) base URL and always overrides discovery, even if it
 cannot connect. Magi web has no authentication; only use a server you trust. By default the section is disabled.
 
-The list shows each chat's title, repository, and Magi status. Select **Older Magi chats** to load another page.
+The list shows each chat's title, repository, and Magi status, in three groups: **Needs you** (a decision is needed, on
+hold, or needs attention), **Active** (working, waiting, idle, or unknown), and **Done** (completed or closed). They are
+folds like the repositories above, and only Done is closed at first. Select **Older Magi chats** to load another page;
+its chats join the same groups.
 Enter on a chat opens its searchable, read-only transcript. Enter in the transcript focuses the multiline prompt
 in Insert mode. Press `<C-s>` to send to the same conversation you see in Magi web, or press Esc then Enter. Use `q` to hide a
 buffer without losing its draft, or `:OmpMagiPrompt` and `:OmpMagiSend` when keymaps are disabled. A busy chat can queue

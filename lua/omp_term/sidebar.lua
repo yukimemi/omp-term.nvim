@@ -44,6 +44,15 @@ local magi_status_hl = {
   completed = "DiagnosticOk",
   idle = "DiagnosticOk",
 }
+local magi_groups = { "Needs you", "Active", "Done" }
+-- Any other status is listed under Active, so a chat is never folded away by mistake.
+local magi_group_of = {
+  needs_owner = "Needs you",
+  on_hold = "Needs you",
+  needs_attention = "Needs you",
+  completed = "Done",
+  closed = "Done",
+}
 local ns = api.nvim_create_namespace("omp_term_sessions")
 
 -- nvim_get_proc costs about 0.1 s per call on Windows, and a live process keeps its parent: published pid -> root
@@ -318,12 +327,12 @@ local function by_repo(items, cwd_of)
   return groups
 end
 
---- Fold each repository. Replacing the lines drops the folds, so `view.open` carries their state over.
+--- Fold each group. Replacing the lines drops the folds, so `view.open` carries their state over.
 local function fold(view, folds)
-  for _, repo in ipairs(folds) do
-    vim.cmd(("%d,%dfold"):format(repo.first, repo.last))
-    if view.open[repo.key] then
-      vim.cmd(repo.first .. "foldopen")
+  for _, group in ipairs(folds) do
+    vim.cmd(("%d,%dfold"):format(group.first, group.last))
+    if view.open[group.key] then
+      vim.cmd(group.first .. "foldopen")
     end
   end
 end
@@ -342,8 +351,8 @@ local function remember_folds(view)
   if not vim.wo.foldenable then
     return
   end
-  for _, repo in ipairs(view.folds or {}) do
-    view.open[repo.key] = vim.fn.foldclosed(repo.first) == -1
+  for _, group in ipairs(view.folds or {}) do
+    view.open[group.key] = vim.fn.foldclosed(group.first) == -1
   end
 end
 
@@ -376,6 +385,31 @@ local function render(view, list, paths, ids)
     return note.mark
   end
   --- The header also tells what a closed fold hides: marks, and the most urgent state.
+  ---@param draw fun(item: table): boolean?, string? draws the rows of an item; returns its mark and state
+  local function group(key, name, items, draw)
+    heading("", "Directory")
+    local header = #lines
+    entries[header] = { key = key, header = true }
+    local marked, state
+    for _, item in ipairs(items) do
+      local mark, item_state = draw(item)
+      marked = marked or mark
+      if item_state == "input required" or (item_state == "busy" and not state) then
+        state = item_state
+      end
+    end
+    local text = ("%s (%d)"):format(name, #items)
+    if marked then
+      text = text .. " ★"
+      highlight(header - 1, #text - #"★", "★", "DiagnosticWarn")
+    end
+    if state then
+      text = text .. " · " .. state
+      highlight(header - 1, #text - #state, state, status_hl[state])
+    end
+    lines[header] = text
+    folds[#folds + 1] = { key = key, first = header, last = #lines }
+  end
   local function tree(section, items, cwd_of, draw)
     local current, known
     for _, repo in ipairs(by_repo(items, cwd_of)) do
@@ -397,28 +431,9 @@ local function render(view, list, paths, ids)
         end
         view.guessed[key] = nil
       end
-      heading("", "Directory")
-      local header = #lines
-      entries[header] = { key = key, repo = true }
-      local marked, state
-      for _, item in ipairs(repo.items) do
-        local mark, item_state = draw(item, repo)
-        marked = marked or mark
-        if item_state == "input required" or (item_state == "busy" and not state) then
-          state = item_state
-        end
-      end
-      local text = ("%s (%d)"):format(repo.name, #repo.items)
-      if marked then
-        text = text .. " ★"
-        highlight(header - 1, #text - #"★", "★", "DiagnosticWarn")
-      end
-      if state then
-        text = text .. " · " .. state
-        highlight(header - 1, #text - #state, state, status_hl[state])
-      end
-      lines[header] = text
-      folds[#folds + 1] = { key = key, first = header, last = #lines }
+      group(key, repo.name, repo.items, function(item)
+        return draw(item, repo)
+      end)
     end
   end
   --- Name the directory only where it says more than the repository, as a worktree does.
@@ -463,21 +478,34 @@ local function render(view, list, paths, ids)
       highlight(#lines, 2, message, "DiagnosticError")
       lines[#lines + 1] = "  " .. message
     end
-    local seen = {}
+    local seen, chats = {}, {}
     for _, page in ipairs({ magi.head or {}, magi.history }) do
       for _, chat in ipairs(page) do
         if not seen[chat.id] then
           seen[chat.id] = true
+          local name = magi_group_of[chat.status_kind] or "Active"
+          chats[name] = chats[name] or {}
+          table.insert(chats[name], chat)
+        end
+      end
+    end
+    for _, name in ipairs(magi_groups) do
+      if chats[name] then
+        local key = "magi-group:" .. name
+        if view.open[key] == nil then
+          view.open[key] = name ~= "Done"
+        end
+        group(key, name, chats[name], function(chat)
           local prefix = sessions.label(chat.repo) .. " · "
           local reason = sessions.label(chat.reason)
           highlight(#lines + 1, 2 + #prefix, chat.status, magi_status_hl[chat.status_kind] or "Comment")
-          row(
+          return row(
             { key = "magi-chat:" .. chat.id, magi_chat = chat },
             "◇",
             sessions.label(chat.title),
             prefix .. chat.status .. (reason ~= "" and " · " .. reason or "")
           )
-        end
+        end)
       end
     end
     if not next(seen) and not magi.error then
@@ -1241,7 +1269,7 @@ local function open_row(view)
   if not entry then
     return
   end
-  if entry.repo then
+  if entry.header then
     vim.cmd("normal! za")
     return
   end
