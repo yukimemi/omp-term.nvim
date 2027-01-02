@@ -66,6 +66,13 @@ function M.setup(opts)
       vim.log.levels.WARN
     )
   end
+  if type(M.config.notify_timeout) ~= "table" then
+    M.config.notify_timeout = {}
+    vim.notify(
+      "omp: notify_timeout must be a table such as { input = 15000, finished = 8000 }; ignoring it",
+      vim.log.levels.WARN
+    )
+  end
   if M.config.notify == true then
     vim.schedule(function()
       require("omp_term.sidebar").watch()

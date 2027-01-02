@@ -909,11 +909,11 @@ attend = function(list, events, jumping)
     end
     if item ~= target and not (here and item.console == here) then
       local input = status(h) == "input required"
-      local timeout = require("omp_term").config.notify_timeout
+      local timeout = require("omp_term").config.notify_timeout[input and "input" or "finished"]
       vim.notify(
         ("omp: %s %s"):format(describe(item), input and "needs your input" or "finished"),
         input and vim.log.levels.WARN or vim.log.levels.INFO,
-        { timeout = timeout[input and "input" or "finished"] }
+        timeout and { timeout = timeout } or nil
       )
     end
   end

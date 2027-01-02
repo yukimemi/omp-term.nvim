@@ -858,10 +858,12 @@ end
 T["passes a timeout per kind of notification, and none when unset"] = function()
   local timeouts = {}
   vim.notify = function(message, _, opts)
-    timeouts[message] = opts and opts.timeout or "default"
+    timeouts[message] = opts == nil and "default" or opts.timeout
   end
-  omp.setup({ notify = true })
+  omp.setup({ notify = true, notify_timeout = 5000 })
   flush()
+  eq(vim.tbl_count(timeouts), 1)
+  timeouts = {}
   publish({ "a", "busy" }, { "b", "busy" })
   advance(10000)
   publish({ "a", "input" }, { "b", "idle" })
