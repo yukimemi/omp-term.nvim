@@ -267,6 +267,10 @@ T["updates the highlighted Magi status even when the row text stays the same"] =
     end
   end
   eq(highlighted("DiagnosticWarn"), "Decision needed")
+  -- History shows a placeholder while it is scanned.
+  wait_for(function()
+    return lines(side)[#lines(side)] == "  (none)"
+  end)
   local before = lines(side)
   row.repo = "project · Decision needed"
   row.chat_status = { kind = "completed" }
@@ -276,7 +280,9 @@ T["updates the highlighted Magi status even when the row text stays the same"] =
     return highlighted("DiagnosticOk") == "Completed"
   end)
   eq(highlighted("DiagnosticWarn"), nil)
-  eq(lines(side), before)
+  wait_for(function()
+    return vim.deep_equal(lines(side), before)
+  end)
 end
 
 T["falls back to the unpaginated talk list only when the head endpoint returns 404"] = function()

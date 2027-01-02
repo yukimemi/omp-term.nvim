@@ -78,13 +78,23 @@ consoles. Exit omp first, or use `:qa!` to force Neovim to quit.
 `:OmpSessions` opens a left sidebar. Running sessions are listed first, including hidden and detached consoles,
 external Collab hosts (such as those started by omp-deck), and saved sessions owned by another running omp process
 (including omp-deck Direct sessions). History shows the most recently modified saved sessions across projects,
-with the session title (or first prompt) and project name. Empty transcripts are omitted from History.
+with the session title (or first prompt). Empty transcripts are omitted from History.
 Collab guests and their published original session share one Running entry when the replica identifies its parent;
 selecting it prefers an existing console. Opening a session uses the configured `opener` without replacing the sidebar.
 If the opener leaves focus on the sidebar (for example, `enew` when the sidebar is the only window), the session
 opens in a split to its right, or a new tab if that split cannot fit. Errors from the configured opener are reported.
 The opener runs from the original window when available, including floats, and retains normal Ex behavior:
 `tabnew` opens a tab, `only` closes other windows, and a command such as `enew!` can discard unsaved edits.
+
+Running and History are trees grouped by git repository, the most recently used first in History. Linked worktrees
+belong to their repository. So do removed ones whose path contains the `<owner>/<repo>` of a repository with listed
+sessions. Their rows also name the worktree. A session started outside a repository is listed under its directory. Only
+the repository you are in is open at first: that of the console under the cursor, or of the current directory. The
+header of a repository shows how many sessions it has, `★` if one is marked, and `input required` or `busy` if one is
+running so.
+
+Repositories are ordinary folds: `za`, `zR`, `zM` and your own fold mappings work, and a `/` search opens the
+repository it lands in.
 
 Live collab status is shown as `input required`, `busy`, or `idle`, with `unknown` when it is unavailable.
 The sidebar polls `omp collab list --json` asynchronously while visible in the current tab and Neovim has focus,
@@ -98,7 +108,7 @@ transcript yet cannot be discovered this way.
 
 | Key | Action |
 | --- | --- |
-| `<CR>` | Focus a console, join a Collab host, open a Magi or deck Direct chat, or resume a saved session |
+| `<CR>` | Focus a console, join a Collab host, open a Magi or deck Direct chat, or resume a saved session; on a repository, open or close it |
 | `gx` | Open the selected Magi or deck Direct conversation in the default browser |
 | `a` | Start a new console |
 | `c` | Write a note on the session, shown under its row; an empty one removes it |

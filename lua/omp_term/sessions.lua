@@ -4,6 +4,17 @@ local cached_reads = {}
 local HEADER = 32768
 -- Reuse active prefixes while the bytes read cannot have changed.
 local active_reads, crumbs = {}, {}
+-- Directory -> root of its git repository, or false outside one; "owner/name" -> root of that repository.
+-- `removed` holds the directories that no longer exist.
+local repos, slugs, removed = {}, {}, {}
+-- Directory -> callbacks waiting for its lookup, and the directories still to look up.
+local looking, lookups = {}, {}
+-- Directory -> the root it had, while a moved repository makes it look again.
+local rechecks = {}
+-- Volumes with a lookup in progress. An unresponsive share holds one libuv worker per volume at most,
+-- and the lookups together leave one worker for reading the history: with a single worker, nothing is looked up.
+local busy, running = {}, 0
+local LOOKUPS = (tonumber(vim.env.UV_THREADPOOL_SIZE) or 4) - 1
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -268,6 +279,136 @@ function M.path_key(path)
   return vim.fn.has("win32") == 1 and normalized:lower() or normalized
 end
 
+local lookup, next_lookup
+
+local function find_repo(cwd)
+  local previous = rechecks[cwd]
+  rechecks[cwd] = nil
+  local dir = vim.fs.normalize(vim.fs.abspath(cwd))
+  while true do
+    -- Not vim.fs.joinpath(): it drops a slash from the leading `//` of a UNC path.
+    local link = dir .. "/.git"
+    local stat = async(uv.fs_stat, link)
+    if stat then
+      if stat.type == "file" then
+        -- A linked worktree belongs to the repository that owns it; a submodule is one of its own.
+        local target = vim.fs.normalize((prefix(link, async) or ""):match("^gitdir: ([^\r\n]+)") or "")
+        if not target:match("^%a:") and target:sub(1, 1) ~= "/" then
+          target = vim.fs.normalize(dir .. "/" .. target)
+        end
+        local common = target:match("^(.+)/worktrees/[^/]+$")
+        dir = common and (common:match("^(.+)/%.git$") or common) or dir
+      end
+      repos[cwd] = dir
+      local slug = dir:match("([^/]+/[^/]+)$")
+      -- A directory that kept its repository tells nothing about a move: another copy stays where it was found.
+      if slug and dir ~= previous then
+        -- The last one found wins: the repository may have been moved.
+        local key = M.path_key(slug)
+        local old = slugs[key]
+        slugs[key] = dir
+        if old and old ~= dir then
+          -- Directories found in the old location look again, so a removed one follows the repository.
+          for other, root in pairs(repos) do
+            if root == old then
+              repos[other], rechecks[other] = nil, old
+              lookup(other)
+            end
+          end
+        end
+      end
+      return
+    end
+    local parent = vim.fs.dirname(dir)
+    if parent == dir then
+      local _, err = async(uv.fs_stat, cwd)
+      removed[cwd] = err and (err:find("^ENOENT") or err:find("^ENOTDIR")) and true or nil
+      repos[cwd] = false
+      return
+    end
+    dir = parent
+  end
+end
+
+--- The share, drive or top-level directory a path lives on.
+local function volume(cwd)
+  local key = M.path_key(vim.fs.abspath(cwd))
+  return key:match("^//[^/]+/[^/]+") or key:match("^%a:") or key:match("^/[^/]*") or key
+end
+
+--- Look up one directory at a time per volume: an unresponsive share must hold back neither the lookups
+--- elsewhere nor, by taking every libuv worker, other file access.
+function next_lookup()
+  local i = 1
+  while running < LOOKUPS and i <= #lookups do
+    local cwd = lookups[i]
+    local where = volume(cwd)
+    if busy[where] then
+      i = i + 1
+    else
+      table.remove(lookups, i)
+      busy[where], running = true, running + 1
+      run(function()
+        find_repo(cwd)
+      end, function()
+        busy[where], running = nil, running - 1
+        local waiting = looking[cwd]
+        looking[cwd] = nil
+        next_lookup()
+        for _, callback in ipairs(waiting) do
+          callback()
+        end
+      end)
+    end
+  end
+end
+
+--- Look a directory up in the background; the callbacks waiting on it run when it is done.
+function lookup(cwd)
+  if LOOKUPS < 1 then
+    -- Every directory stands for itself.
+    repos[cwd] = false
+    return {}
+  end
+  if not looking[cwd] then
+    looking[cwd] = {}
+    lookups[#lookups + 1] = cwd
+    next_lookup()
+  end
+  return looking[cwd]
+end
+
+--- The repository a directory belongs to, or the directory itself outside one.
+--- A removed worktree no longer links to its repository, but worktree tools put <owner>/<name> in its path.
+--- The lookup never blocks: an unknown directory stands for itself until `on_found` reports it is known.
+---@param cwd string
+---@param on_found fun()?
+---@return string root
+---@return boolean known
+function M.repo(cwd, on_found)
+  local waiting = repos[cwd] == nil and lookup(cwd)
+  if repos[cwd] == nil then
+    if on_found and not vim.tbl_contains(waiting, on_found) then
+      waiting[#waiting + 1] = on_found
+    end
+    return vim.fs.normalize(cwd), false
+  end
+  if repos[cwd] then
+    return repos[cwd], true
+  end
+  if removed[cwd] then
+    local parent
+    for part in M.path_key(cwd):gmatch("[^/]+") do
+      local root = parent and slugs[parent .. "/" .. part]
+      if root then
+        return root, true
+      end
+      parent = part
+    end
+  end
+  return vim.fs.normalize(cwd), true
+end
+
 --- Ask omp about ownership, without taking a lease or reading the transcripts.
 function M.lease(ids, callback, allowed)
   local held, unknown = {}, {}
@@ -364,6 +505,7 @@ local function collect(excluded, checkpoint, probe)
     return a.path < b.path
   end)
   local out, reads, live = {}, {}, {}
+  local looked_up = {}
   for _, candidate in ipairs(candidates) do
     local owned = held and candidate.id and held[candidate.id]
     if owned or #out < config.sessions_limit then
@@ -387,6 +529,12 @@ local function collect(excluded, checkpoint, probe)
       if session then
         candidate.session = session
         reads[candidate.path] = candidate
+        -- Look again where there was no repository: one may have been created since.
+        -- In the background, so a slow directory never holds the history back.
+        if not repos[session.cwd] and not looked_up[session.cwd] then
+          looked_up[session.cwd] = true
+          lookup(session.cwd)
+        end
         if held and held[session.id] then
           live[#live + 1] = session
         else
