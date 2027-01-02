@@ -129,14 +129,15 @@ T["persistent PTY fits the gutter without widening on a ConPTY repaint"] = funct
   child.lua([[vim.o.columns = ...; vim.cmd("redraw!")]], { width + 4 })
   expect_width(width + 3)
 
+  -- On Windows the terminal only becomes wider when that is worth a rewrite of omp's transcript.
   child.cmd("setlocal statuscolumn=")
-  child.cmd("redraw!")
-  expect_width(width + 4)
+  child.lua([[vim.o.columns = ...; vim.cmd("redraw!")]], { width + 9 })
+  expect_width(width + 9)
 
   local float = child.lua(
     [[
     local buf, width = ...
-    vim.wo.statuscolumn = "||||"
+    vim.wo.statuscolumn = "|||||||||"
     local win = vim.api.nvim_open_win(buf, false, {
       relative = "editor", row = 0, col = 0, width = width - 1, height = 4, style = "minimal",
     })
@@ -155,9 +156,9 @@ T["persistent PTY fits the gutter without widening on a ConPTY repaint"] = funct
     vim.api.nvim_win_set_config(win, { width = width })
     vim.cmd("redraw!")
   ]],
-    { float, width + 3 }
+    { float, width + 6 }
   )
-  expect_width(width + 3)
+  expect_width(width + 6)
 end
 
 -- Reports every size its terminal had, and once more with a mark when `probe` exists.
@@ -385,6 +386,109 @@ T["attaching keeps the host's width in a slightly wider window"] = function()
   eq(width, attached[2])
   buf = attached[1]
   eq(width + 5, reattach(width + 5)[2])
+end
+
+T["growing line numbers do not resize the terminal"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY makes omp rewrite its transcript after a resize")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  vim.wait(1500)
+  local function grow(column, lines)
+    return child.lua(
+      [[
+      local buf, column, lines = ...
+      local c = require("omp_term.console").get(buf)
+      local win = vim.api.nvim_get_current_win()
+      vim.wo[win].statuscolumn = column
+      vim.cmd("redraw!")
+      c.feed(("x\r\n"):rep(lines))
+      vim.wait(200)
+      vim.cmd("redraw!")
+      return { c.size[1], vim.fn.getwininfo(win)[1].textoff, vim.api.nvim_buf_line_count(buf) }
+    ]],
+      { buf, column, lines }
+    )
+  end
+  local width = child.api.nvim_win_get_width(0)
+  -- Room for the line numbers of a full scrollback, and a space.
+  eq({ width - 6, 3 }, vim.list_slice(grow("%{v:lnum} ", 1), 1, 2))
+  for _, lines in ipairs({ 100, 1000, 10000 }) do
+    eq(width - 6, grow("%{v:lnum} ", lines)[1])
+  end
+  eq({ width - 6, 6 }, vim.list_slice(grow("%{v:lnum} ", 1), 1, 2))
+  -- A gutter that became narrower does not make the terminal wider.
+  eq({ width - 6, 2 }, vim.list_slice(grow("| ", 1), 1, 2))
+end
+
+T["showing a console again in the same window does not resize the terminal"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY makes omp rewrite its transcript after a resize")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  local sizes = child.lua(
+    [[
+    local buf = ...
+    local c = require("omp_term.console").get(buf)
+    local win = vim.api.nvim_get_current_win()
+    vim.wo[win].statuscolumn = "%{v:lnum} "
+    vim.cmd("redraw!")
+    local sizes, size = 0, c.size
+    for _ = 1, 3 do
+      vim.api.nvim_win_set_buf(win, vim.api.nvim_create_buf(true, true))
+      vim.wait(50)
+      vim.cmd("redraw!")
+      c.feed(("x\r\n"):rep(20))
+      vim.api.nvim_win_set_buf(win, buf)
+      vim.wait(50)
+      vim.cmd("redraw!")
+      if c.size ~= size then
+        sizes, size = sizes + 1, c.size
+      end
+    end
+    return sizes
+  ]],
+    { buf }
+  )
+  eq(0, sizes)
+end
+
+T["a long rewrite only shows complete screens"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY splits a rewrite into partial screens")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  vim.wait(1500)
+  local seen = child.lua(
+    [[
+    local buf = ...
+    local console = require("omp_term.console")
+    local seen = {}
+    local function look()
+      local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+      for _, word in ipairs({ "partial", "complete" }) do
+        seen[word] = seen[word] or text:find(word, 1, true) ~= nil
+      end
+    end
+    console.relay(buf, "\27[2J\27[3J")
+    local start = vim.uv.hrtime()
+    while vim.uv.hrtime() - start < 11.5e9 do
+      console.relay(buf, "\27[?25l\27[H\27[2Jcomplete\27[?25h")
+      console.relay(buf, "\27[?25l\27[H\27[2Jpartial")
+      vim.wait(200)
+      look()
+    end
+    return seen
+  ]],
+    { buf }
+  )
+  eq({ partial = false, complete = true }, seen)
 end
 
 T["the host drops output from before a full clear but keeps its modes"] = function()
