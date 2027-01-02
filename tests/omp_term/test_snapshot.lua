@@ -19,14 +19,20 @@ local function boot()
     -- The default opener splits, so a split per restored session would show.
     require("omp_term").setup({ exe = "test-omp", checktime = false })
 
-    _G.started, _G.notes, _G.held, _G.unknown, _G.broken = {}, {}, {}, {}, nil
+    _G.started, _G.notes, _G.held, _G.unknown, _G.published, _G.broken = {}, {}, {}, {}, {}, nil
     vim.notify = function(message)
       notes[#notes + 1] = message
     end
     local system, jobstart = vim.system, vim.fn.jobstart
     vim.system = function(argv, opts, callback)
+      if ancestry_fails and vim.fs.basename(argv[#argv]) == "ancestry_worker.lua" then
+        return callback({ code = 1 })
+      end
       if argv[1] ~= "test-omp" then
         return system(argv, opts, callback)
+      end
+      if argv[2] == "collab" then
+        return callback({ code = collab_fails and 1 or 0, stdout = vim.json.encode({ hosts = published }) })
       end
       local ids = vim.list_slice(argv, 6)
       local function requested(id)
@@ -138,6 +144,65 @@ T["reopens every saved session in one window after a restart"] = function()
 
   boot()
   eq(restore("OmpRestore!")[1].cmd, { "test-omp", "--restore", a })
+end
+
+T["saves the session a console runs instead of one started inside it"] = function()
+  local nested = transcript("nested")
+  local own, own_cwd = transcript("own")
+  local project = vim.fs.joinpath(root, "agent", "sessions", "project")
+  vim.fn.mkdir(project, "p")
+  local stored = vim.fs.joinpath(project, vim.fs.basename(own))
+  assert(vim.uv.fs_rename(own, stored))
+  run(nested)
+  -- A guest of the same session, which the sidebar lists in its place.
+  run((transcript("guest", { forkTrigger = "collab", parentSession = "own" })))
+  child.lua([[
+    function _G.publish(id)
+      local pid = vim.fn.jobpid(require("omp_term.console").list()[1].job)
+      published = {
+        { instanceId = "one", cwd = "", sessionId = id, pid = pid },
+        { instanceId = "two", cwd = "", sessionId = "nested", pid = vim.fn.getpid() },
+      }
+    end
+    publish("own")
+  ]])
+  child.cmd("OmpSave")
+  assert(notes():find("^omp: saved 1 running session %(1 skipped"), notes())
+
+  -- A session without a transcript to reopen is not replaced by the nested one either.
+  child.lua("notes = {}; publish('unsaved')")
+  child.cmd("OmpSave")
+  assert(notes():find("no running session to save", 1, true), notes())
+
+  boot()
+  eq(restore(), { { cmd = { "test-omp", "--resume", stored }, cwd = own_cwd } })
+end
+
+T["says when the saved sessions could not be checked, and keeps the list when nothing answers"] = function()
+  local a = transcript("a")
+  run(a)
+  child.lua("collab_fails = true")
+  child.cmd("OmpSave")
+  assert(notes():find("^omp: saved 1 running session; could not check"), notes())
+
+  -- The published session may be the one of the first console, even though a guest of it is open as well.
+  run((transcript("guest", { forkTrigger = "collab", parentSession = "own" })))
+  child.lua([[
+    notes, collab_fails, ancestry_fails = {}, false, true
+    published = { { instanceId = "one", cwd = "", sessionId = "own", pid = vim.fn.getpid() } }
+  ]])
+  child.cmd("OmpSave")
+  assert(notes():find("^omp: saved 1 running session %(1 skipped.*%); could not check"), notes())
+
+  run((transcript("b")))
+  child.lua("notes = {}; vim.wait = function() return false, -1 end")
+  child.cmd("OmpSave")
+  assert(notes():find("sessions not saved", 1, true), notes())
+
+  boot()
+  local started = restore()
+  eq(#started, 1)
+  eq(started[1].cmd, { "test-omp", "--resume", a })
 end
 
 T["leaves running sessions alone and reports missing transcripts"] = function()

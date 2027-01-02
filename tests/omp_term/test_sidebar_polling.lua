@@ -1309,4 +1309,106 @@ T["waits for ancestry instead of joining its own detached session, and reports a
   expect({ "omp: could not check which sessions are waiting" })
 end
 
+T["waits for the ancestry the open sidebar asked for before jumping"] = function()
+  hosts[1] = { id = "legacy", pid = 101, cwd = root, cmd = {} }
+  vim.cmd.OmpSessions()
+  flush()
+  publish()
+  local expect = record()
+  vim.cmd.OmpNext()
+  publish({ "one", "input", 103 })
+  expect({})
+  finish(ancestry, { code = 0, stdout = '{"103":102,"102":101}' })
+  expect({ "reattach legacy" })
+end
+
+T["keeps the ancestry a poll overtook instead of asking again"] = function()
+  hosts[1] = { id = "legacy", pid = 101, cwd = root, cmd = {} }
+  vim.cmd.OmpSessions()
+  flush()
+  publish()
+  local expect = record()
+  vim.cmd.OmpNext()
+  publish({ "one", "input", 103 })
+  advance(10000)
+  publish({ "one", "input", 103 })
+  expect({})
+  finish(ancestry, { code = 0, stdout = '{"103":102,"102":101}' })
+  eq(#ancestry, 0)
+  expect({ "reattach legacy" })
+end
+
+T["goes to its own session after an omp started inside it took over the breadcrumb"] = function()
+  vim.env.PI_CODING_AGENT_DIR = root
+  transcript("own", "Own session")
+  transcript("nested", "Nested session")
+  local crumbs = vim.fs.joinpath(root, "terminal-sessions")
+  vim.fn.mkdir(crumbs)
+  vim.fn.writefile({ root, vim.fs.joinpath(root, "date_nested.jsonl") }, vim.fs.joinpath(crumbs, "shared"))
+  hosts[1] = {
+    id = "host",
+    pid = 100,
+    omp_pid = 101,
+    cwd = root,
+    cmd = { "--profile", "default" },
+    terminal_id = "shared",
+  }
+  local response = {
+    code = 0,
+    stdout = vim.json.encode({
+      hosts = {
+        { pid = 105, instanceId = "b", sessionId = "nested", sessionName = "Nested session", cwd = root, busy = false },
+        {
+          pid = 102,
+          instanceId = "a",
+          sessionId = "own",
+          sessionName = "Own session",
+          cwd = root,
+          inputRequired = true,
+        },
+      },
+    }),
+  }
+  local expect = record()
+  -- The nested omp runs below the session itself, or below a daemon that another session started.
+  for _, above_nested in ipairs({ 102, 900 }) do
+    package.loaded["omp_term.sidebar"] = nil
+    vim.cmd.OmpNext()
+    finish(collab, response)
+    local parents = { ["102"] = 101, ["101"] = 100, ["100"] = 0, ["105"] = 104, ["104"] = above_nested, ["900"] = 0 }
+    finish(ancestry, { code = 0, stdout = vim.json.encode(parents) })
+    expect({ "reattach host" })
+  end
+
+  vim.cmd.OmpSessions()
+  flush()
+  local text = sidebar_text()
+  eq(text:find("● Own session\n  input required · detached", 1, true) ~= nil, true)
+  eq(text:find("● Nested session\n  idle · collab", 1, true) ~= nil, true)
+  eq(select(2, text:gsub("●", "")), 2)
+  -- Another console needs no second look at the same processes.
+  hosts[2] = { id = "later", pid = 200, omp_pid = 201, cwd = root, cmd = {} }
+  vim.cmd.OmpNext()
+  finish(collab, response)
+  eq(#ancestry, 0)
+  expect({ "reattach host" })
+end
+
+T["does not join a session whose owner could not be checked"] = function()
+  hosts[1] = { id = "host", pid = 100, omp_pid = 101, cwd = root, cmd = {} }
+  local expect = record()
+  vim.cmd.OmpNext()
+  publish({ "one", "input", 102 })
+  finish(ancestry, { code = 1 })
+  expect({ "omp: could not check whether the waiting session is already open here" })
+  vim.cmd.OmpNext()
+  publish({ "one", "input", 102 })
+  finish(ancestry, { code = 0, stdout = '{"102":101,"101":100,"100":0}' })
+  expect({ "reattach host" })
+  vim.cmd.OmpNext()
+  publish({ "elsewhere", "input", 302 })
+  finish(ancestry, { code = 0, stdout = '{"302":301,"301":0}' })
+  expect({ "join elsewhere" })
+end
+
 return T

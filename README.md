@@ -249,6 +249,9 @@ Afterwards, run `:OmpRestore` to reopen them in their original directories.
   was running when it stopped (requires an omp with `--restore`).
 - Sessions that are still running are left alone, so running it twice is harmless. This check requires `omp session lease`.
 - Each `:OmpSave` replaces the previous list, except when there is nothing to save. The list is kept after restoring.
+- `:OmpSave` returns once the list is written, so you can quit right away. It can take a few seconds, because it checks
+  with `omp collab list` which session each console runs. On Windows, a session that is not published through Collab can
+  be mistaken for an omp that was started inside it.
 - Unsent drafts are not saved. Sessions without a saved conversation and Collab guests are skipped.
 
 ## Attaching to a running session

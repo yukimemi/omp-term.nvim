@@ -6,6 +6,8 @@ local FILE = "sessions.json"
 local restoring = false
 -- Seconds omp may take from its start until it holds the lease of its session.
 local STARTUP = 60
+-- Milliseconds to wait for the published sessions and their processes, each of which has a shorter timeout.
+local IDENTIFY = 20000
 
 ---@class OmpSavedSession
 ---@field id string
@@ -14,31 +16,24 @@ local STARTUP = 60
 ---@field profile string?
 
 --- Sessions of this editor's consoles and of every persistent host.
+---@param items table[] from `sidebar.identify`
 ---@return OmpSavedSession[] saved
 ---@return integer skipped sessions that cannot be reopened
-local function collect()
+local function collect(items)
   local sessions = require("omp_term.sessions")
-  local items, shown = require("omp_term.console").list(), {}
-  for _, c in ipairs(items) do
-    if c.host then
-      shown[c.host.id] = true
-    end
-  end
-  for _, h in ipairs(require("omp_term.host").list()) do
-    if not shown[h.id] then
-      items[#items + 1] = h
-    end
-  end
   local out, seen, skipped = {}, {}, 0
   for _, item in ipairs(items) do
-    -- Without a terminal identifier only a console of our own has a PTY to look the session up by.
-    local s = (item.terminal_id or item.job) and sessions.active(item)
+    local c, s = item.console or item.host, item.session
+    local profile = c.profile or sessions.launch_profile(c.cmd)
+    local id = item.collab and item.collab.sessionId
+    if not (s and s.id) and type(id) == "string" and id ~= "" then
+      s = sessions.find(id, profile)
+    end
     -- No id: omp has not written the transcript yet. A Collab guest only holds a copy of somebody's session.
     if not s or not s.id or s.has_messages == false or s.collab_parent then
       skipped = skipped + 1
     elseif not seen[s.id] then
       seen[s.id] = true
-      local profile = item.profile or sessions.launch_profile(item.cmd)
       out[#out + 1] = { id = s.id, path = s.path, cwd = s.cwd, profile = profile ~= "default" and profile or nil }
     end
   end
@@ -47,7 +42,20 @@ end
 
 --- Write the running sessions to disk, replacing the previous list.
 function M.save()
-  local list, skipped = collect()
+  local items, checked
+  require("omp_term.sidebar").identify(function(...)
+    items, checked = ...
+  end)
+  -- Return only once the list is written: what follows is `:qa` or a reboot.
+  vim.api.nvim_echo({ { "omp: checking the running sessions..." } }, false, {})
+  vim.cmd("redraw")
+  vim.wait(IDENTIFY, function()
+    return items ~= nil
+  end, 20)
+  if not items then
+    return vim.notify("omp: sessions not saved: could not check which ones are running", vim.log.levels.ERROR)
+  end
+  local list, skipped = collect(items)
   local note = skipped > 0 and (" (%d skipped: no saved conversation, or a Collab guest)"):format(skipped) or ""
   if #list == 0 then
     -- Keep the previous list: saving right after a reboot must not lose what is about to be restored.
@@ -57,7 +65,13 @@ function M.save()
   if not ok then
     return vim.notify("omp: cannot save the running sessions: " .. err, vim.log.levels.ERROR)
   end
-  vim.notify(("omp: saved %d running session%s%s"):format(#list, #list == 1 and "" or "s", note))
+  if not checked then
+    note = note .. "; could not check them against the published ones, so some may be wrong"
+  end
+  vim.notify(
+    ("omp: saved %d running session%s%s"):format(#list, #list == 1 and "" or "s", note),
+    checked and vim.log.levels.INFO or vim.log.levels.WARN
+  )
 end
 
 ---@return OmpSavedSession[]?
