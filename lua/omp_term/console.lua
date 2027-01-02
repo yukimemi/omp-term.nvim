@@ -20,7 +20,7 @@ local M = {}
 ---@field gutters table<integer, integer> width of the gutter in each window when it was last drawn
 ---@field held OmpHeldOutput? output collected until omp has rewritten its transcript
 ---@field tail string? last bytes of the previous relayed output, where a sequence split across reads begins
----@field paused OmpHeldOutput? the last rewrite, rendered because nothing came any more; it may still go on
+---@field paused OmpPausedRewrite? the last rewrite, rendered because nothing came any more; it may still go on
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@field visited integer? when the cursor last entered or left the console or its prompt, in ms
 
@@ -32,7 +32,13 @@ local M = {}
 ---@field stop integer loop time (ms) to give up
 ---@field rewriting boolean? omp has cleared the scrollback
 ---@field checked boolean? output that had already arrived got its turn since `quiet` passed
----@field lines integer? lines that came since the rewrite paused
+---@field repainted boolean? the whole screen was repainted
+---@field resume_by integer? the deadline of the pause this continues
+
+---@class OmpPausedRewrite
+---@field resume_by integer loop time (ms) after which output is not part of the rewrite any more
+---@field stop integer see OmpHeldOutput
+---@field lines integer lines that came since the rewrite paused
 
 local chat_buffer = require("omp_term.chat_buffer")
 
@@ -206,7 +212,9 @@ local function await_rewrite(c, held)
         if held.checked then
           release(c)
           -- Only a rewrite omp began by clearing the scrollback can go on; other output that pauses is at its end.
-          c.paused = held.rewriting and held or nil
+          -- Lines alone can be normal output, so they do not extend the time.
+          local resume_by = held.repainted and now + REWRITE_RESUME or held.resume_by or now + REWRITE_RESUME
+          c.paused = held.rewriting and { resume_by = resume_by, stop = held.stop, lines = 0 } or nil
           return
         end
         -- Neovim may have been busy all the while, with more output waiting to be read.
@@ -253,19 +261,19 @@ end
 
 --- Collect output again if the last rewrite only paused.
 ---@param c OmpConsole
----@param paused OmpHeldOutput
+---@param paused OmpPausedRewrite
 ---@param data string
 ---@param repaints boolean
 local function resume(c, paused, data, repaints)
-  if vim.uv.now() >= math.min(paused.quiet + REWRITE_RESUME, paused.stop) then
+  if vim.uv.now() >= math.min(paused.resume_by, paused.stop) then
     c.paused = nil
     return
   end
   local _, lines = data:gsub("\n", "")
-  paused.lines = (paused.lines or 0) + lines
+  paused.lines = paused.lines + lines
   if repaints or paused.lines >= REWRITE_LINES then
-    hold(c, REWRITE_QUIET, paused.rewriting)
-    c.held.stop = paused.stop
+    hold(c, REWRITE_QUIET, true)
+    c.held.stop, c.held.resume_by = paused.stop, paused.resume_by
   end
 end
 
@@ -812,13 +820,14 @@ function M.relay(buf, data)
   if not c or not alive(c) then
     return
   end
+  local repaints = false
   if windows then
     -- The host relays each read of the pty as it comes, so a sequence can begin in the previous output.
     local tail = c.tail or ""
     local joined = tail .. data
     c.tail = joined:sub(-(#CLEAR_SCROLLBACK - 1))
     local clears = joined:find(CLEAR_SCROLLBACK, 1, true) ~= nil
-    local repaints = (tail:sub(-(#FULL_REPAINT - 1)) .. data):find(FULL_REPAINT, 1, true) ~= nil
+    repaints = (tail:sub(-(#FULL_REPAINT - 1)) .. data):find(FULL_REPAINT, 1, true) ~= nil
     if clears or (c.held and repaints) then
       hold(c, REWRITE_QUIET, clears)
     elseif c.paused then
@@ -826,6 +835,7 @@ function M.relay(buf, data)
     end
   end
   if c.held then
+    c.held.repainted = c.held.repainted or repaints
     c.held.parts[#c.held.parts + 1] = data
   else
     c.feed(data)
@@ -977,7 +987,7 @@ function M.reattach(host, win, on_open)
   register(c)
   -- The output so far may end in the middle of a rewrite.
   if windows and last[3] ~= "" then
-    hold(c, nudged and REWRITE_START or REWRITE_QUIET)
+    hold(c, nudged and REWRITE_START or REWRITE_QUIET, nudged)
   end
   watch()
   if on_open then

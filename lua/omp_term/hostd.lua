@@ -13,9 +13,6 @@ local LOG_LIMIT = 4 * 1024 * 1024
 -- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).
 local REPAINT_DELAY = 100
 local CLEAR_ALL = "\27[2J\27[3J"
--- ConPTY starts each screen it repaints as a whole by erasing it, then moves the cursor to an absolute position.
-local ERASE_SCREEN = "\27[2J"
-local CURSOR_POSITION = "\27%[[%d;]*H"
 
 -- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
 -- only replays correctly at the size it was written for.
@@ -199,17 +196,29 @@ local function trim()
   if excess > 0 then
     drop_bytes(join(segs[1]):find("\n", excess, true) or segs[1].bytes)
   end
-  -- A rewrite longer than the limit ends up here as well. Asking omp for another one would not help: what is left of
-  -- it repaints the whole screen. Only output that erases the screen and then places the cursor does so for sure.
   repaint_needed = true
+end
+
+--- Whether the kept output replaces whatever was on the screen before it: an unbroken run of lines twice as long as the
+--- screen is high first moves to the last row and then scrolls everything older away. What is left of a rewrite longer
+--- than the log does that, and asking omp for another one would only fill the log again.
+---@return boolean
+local function replaces_screen()
+  local alternate = base.decset["1049"] == "h"
   for _, seg in ipairs(segs) do
-    local data = join(seg)
-    local at = data:find(ERASE_SCREEN, 1, true)
-    if at and data:find(CURSOR_POSITION, at + #ERASE_SCREEN) then
-      repaint_needed = false
-      break
+    -- Colors, erasing in a row, moving right, and these two modes do not leave the run.
+    local data = join(seg):gsub("\27%[[%d;:]*[mKXC]", ""):gsub("\27%[%?25[hl]", ""):gsub("\27%[%?2004[hl]", "")
+    for run in data:gmatch("[^\27]+") do
+      local switch = run:match("^%[%?1049([hl])")
+      if switch then
+        alternate = switch == "h"
+      end
+      if not alternate and select(2, run:gsub("\n", "")) >= 2 * seg.h then
+        return true
+      end
     end
   end
+  return false
 end
 
 local function repaint()
@@ -278,6 +287,9 @@ _G.omp_term_attach = function(chan, console_buf)
     return { error = "the session is shown in another editor" }
   end
   drop_cleared()
+  if repaint_needed and replaces_screen() then
+    repaint_needed = false
+  end
   -- Never change the PTY size behind a console's back, or attach during the temporary size change.
   if not repainting and repaint_needed then
     repaint()

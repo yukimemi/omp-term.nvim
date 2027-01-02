@@ -512,18 +512,21 @@ T["a rewrite that pauses is collected again when it goes on"] = function()
     vim.wait(1500, function() return not c.held end, 20)
     console.relay(buf, "a line\r\n")
     held[3] = c.held ~= nil
+    local resume_by = c.paused.resume_by
     console.relay(buf, ("many lines\r\n"):rep(20))
     held[4] = c.held ~= nil
     vim.wait(1500, function() return not c.held end, 20)
+    -- Lines alone do not extend the time.
+    held[6] = c.paused.resume_by == resume_by
     -- Long after the rewrite, a full repaint is normal output.
-    c.paused.quiet = c.paused.quiet - 6000
+    c.paused.resume_by = vim.uv.now()
     console.relay(buf, "\27[Hnormal")
     held[5] = c.held ~= nil
     return held
   ]],
     { buf }
   )
-  eq({ false, true, false, true, false }, held)
+  eq({ false, true, false, true, false, true }, held)
 end
 
 T["output after a reattach is not taken for a rewrite that goes on"] = function()
@@ -597,6 +600,62 @@ T["a rewrite without a complete screen is rendered after the limit"] = function(
     { buf }
   )
   eq(true, shown ~= vim.NIL and shown < 11500)
+end
+
+T["the host asks for a repaint only if the trimmed log leaves older rows on the screen"] = test.new_set({
+  parametrize = { { "lines", false }, { "updates", true }, { "alternate", true } },
+})
+
+T["the host asks for a repaint only if the trimmed log leaves older rows on the screen"]["output"] = function(
+  kind,
+  repaint
+)
+  if vim.fn.has("win32") == 1 then
+    test.skip("ConPTY does not pass enough output through to fill the log")
+  end
+  vim.fn.mkdir(state, "p")
+  local done = vim.fs.joinpath(state, "done")
+  local fixture = [[lua
+    local kind, text = %q, ("x"):rep(70)
+    if kind == "alternate" then io.write("\27[?1049h") end
+    for i = 1, 70000 do
+      io.write(kind == "updates" and ("\27[5;1H" .. text) or (text .. "\r\n"))
+    end
+    if kind == "alternate" then io.write("\27[?1049l") end
+    io.flush()
+    vim.fn.writefile({}, %q)
+  ]]
+  child.lua(
+    [[
+    local root, state = ...
+    vim.opt.runtimepath:prepend(root)
+    vim.env.XDG_STATE_HOME = state
+  ]],
+    { uv.cwd(), state }
+  )
+  host = child.lua(
+    [[
+    local root, fixture = ...
+    local cmd = { vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "-c", fixture }
+    return assert(require("omp_term.host").spawn(cmd, root, nil, nil, { 80, 24 }))
+  ]],
+    { uv.cwd(), fixture:format(kind, done) }
+  )
+  assert(eventually(function()
+    return uv.fs_stat(done) ~= nil
+  end))
+  vim.wait(500)
+  local asked = child.lua(
+    [[
+    local rpc = assert(require("omp_term.host").connect(...))
+    local chan = vim.rpcrequest(rpc, "nvim_get_api_info")[1]
+    local state = vim.rpcrequest(rpc, "nvim_exec_lua", "return _G.omp_term_attach(...)", { chan, 0 })
+    vim.fn.chanclose(rpc)
+    return state.repaint == true
+  ]],
+    { host }
+  )
+  eq(repaint, asked)
 end
 
 T["the host drops output from before a full clear but keeps its modes"] = function()
