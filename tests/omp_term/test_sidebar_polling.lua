@@ -713,6 +713,66 @@ T["looks for a repository without blocking the sidebar"] = function()
   eq(vim.fn.foldclosed(vim.fn.search("^app (1)$", "cw")), -1)
 end
 
+T["finds local repositories while a share does not answer"] = function()
+  local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
+  local app = base .. "/app"
+  vim.fn.mkdir(app .. "/.git", "p")
+  vim.fn.mkdir(app .. "/sub", "p")
+  local stat = mock_uv.fs_stat
+  mock_uv.fs_stat = function(path, callback)
+    if callback and path:find("stalled", 1, true) then
+      return true
+    end
+    return stat(path, callback)
+  end
+  require("omp_term.sidebar")
+  local cwd = vim.fn.getcwd()
+  test.finally(function()
+    vim.cmd.cd(cwd)
+  end)
+  vim.cmd.cd(app .. "/sub")
+  vim.cmd.OmpSessions()
+  finish(collab, {
+    code = 0,
+    stdout = vim.json.encode({
+      hosts = {
+        { instanceId = "one", cwd = "//stalled/share/work", sessionName = "Away" },
+        { instanceId = "two", cwd = app .. "/sub", sessionName = "Working" },
+        { instanceId = "three", cwd = app, sessionName = "Main" },
+      },
+    }),
+  })
+  flush()
+  eq(sidebar_text():find("\napp (2)\n", 1, true) ~= nil, true)
+  eq(vim.fn.foldclosed(vim.fn.search("^app (2)$", "cw")), -1)
+end
+
+T["follows a repository moved while the sidebar knows its old location"] = function()
+  local base = vim.fs.normalize(assert(uv.fs_realpath(root)))
+  local before, after = base .. "/old/me/app", base .. "/new/me/app"
+  vim.fn.mkdir(before .. "/.git", "p")
+  vim.fn.mkdir(base .. "/new/me", "p")
+  local function session(id, cwd)
+    local header = vim.json.encode({ type = "session", id = id, cwd = cwd, title = id })
+    vim.fn.writefile({ header, '{"type":"message"}' }, base .. "/date_" .. id .. ".jsonl")
+  end
+  session("before", before)
+  vim.cmd.OmpSessions()
+  finish(collab, ok)
+  finish(leases, lease_ok)
+  flush()
+  eq(sidebar_text():find("\napp (1)\n", 1, true) ~= nil, true)
+
+  assert(uv.fs_rename(before, after))
+  session("after", after)
+  press("r")
+  while #leases > 0 do
+    finish(leases, lease_ok)
+  end
+  flush()
+  eq(sidebar_text():find("\napp (2)\n", 1, true) ~= nil, true)
+end
+
 T["keeps the sidebar's window options out of windows split from it"] = function()
   local names =
     { "number", "statuscolumn", "foldcolumn", "foldmethod", "foldminlines", "foldtext", "fillchars", "winhighlight" }

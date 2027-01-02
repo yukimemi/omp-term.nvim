@@ -9,7 +9,12 @@ local active_reads, crumbs = {}, {}
 local repos, slugs, removed = {}, {}, {}
 -- Directory -> callbacks waiting for its lookup, and the directories still to look up.
 local looking, lookups = {}, {}
-local lookup_running = false
+-- Directory -> the root it had, while a moved repository makes it look again.
+local rechecks = {}
+-- Volumes with a lookup in progress. An unresponsive share holds one libuv worker per volume at most,
+-- and the lookups together leave one worker for reading the history.
+local busy, running = {}, 0
+local LOOKUPS = math.max(1, (tonumber(vim.env.UV_THREADPOOL_SIZE) or 4) - 1)
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -274,7 +279,11 @@ function M.path_key(path)
   return vim.fn.has("win32") == 1 and normalized:lower() or normalized
 end
 
+local lookup, next_lookup
+
 local function find_repo(cwd)
+  local previous = rechecks[cwd]
+  rechecks[cwd] = nil
   local dir = vim.fs.normalize(vim.fs.abspath(cwd))
   while true do
     -- Not vim.fs.joinpath(): it drops a slash from the leading `//` of a UNC path.
@@ -292,9 +301,21 @@ local function find_repo(cwd)
       end
       repos[cwd] = dir
       local slug = dir:match("([^/]+/[^/]+)$")
-      if slug then
+      -- A directory that kept its repository tells nothing about a move: another copy stays where it was found.
+      if slug and dir ~= previous then
         -- The last one found wins: the repository may have been moved.
-        slugs[M.path_key(slug)] = dir
+        local key = M.path_key(slug)
+        local old = slugs[key]
+        slugs[key] = dir
+        if old and old ~= dir then
+          -- Directories found in the old location look again, so a removed one follows the repository.
+          for other, root in pairs(repos) do
+            if root == old then
+              repos[other], rechecks[other] = nil, old
+              lookup(other)
+            end
+          end
+        end
       end
       return
     end
@@ -309,33 +330,45 @@ local function find_repo(cwd)
   end
 end
 
---- Look up one directory at a time: unresponsive shares must not take every libuv worker from other file access.
-local function next_lookup()
-  local cwd = table.remove(lookups, 1)
-  lookup_running = cwd ~= nil
-  if not cwd then
-    return
-  end
-  run(function()
-    find_repo(cwd)
-  end, function()
-    local waiting = looking[cwd]
-    looking[cwd] = nil
-    next_lookup()
-    for _, callback in ipairs(waiting) do
-      callback()
+--- The share, drive or top-level directory a path lives on.
+local function volume(cwd)
+  local key = M.path_key(vim.fs.abspath(cwd))
+  return key:match("^//[^/]+/[^/]+") or key:match("^%a:") or key:match("^/[^/]*") or key
+end
+
+--- Look up one directory at a time per volume: an unresponsive share must hold back neither the lookups
+--- elsewhere nor, by taking every libuv worker, other file access.
+function next_lookup()
+  local i = 1
+  while running < LOOKUPS and i <= #lookups do
+    local cwd = lookups[i]
+    local where = volume(cwd)
+    if busy[where] then
+      i = i + 1
+    else
+      table.remove(lookups, i)
+      busy[where], running = true, running + 1
+      run(function()
+        find_repo(cwd)
+      end, function()
+        busy[where], running = nil, running - 1
+        local waiting = looking[cwd]
+        looking[cwd] = nil
+        next_lookup()
+        for _, callback in ipairs(waiting) do
+          callback()
+        end
+      end)
     end
-  end)
+  end
 end
 
 --- Look a directory up in the background; the callbacks waiting on it run when it is done.
-local function lookup(cwd)
+function lookup(cwd)
   if not looking[cwd] then
     looking[cwd] = {}
     lookups[#lookups + 1] = cwd
-    if not lookup_running then
-      next_lookup()
-    end
+    next_lookup()
   end
   return looking[cwd]
 end
