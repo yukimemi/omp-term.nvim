@@ -526,6 +526,29 @@ T["a rewrite that pauses is collected again when it goes on"] = function()
   eq({ false, true, false, true, false }, held)
 end
 
+T["output after a reattach is not taken for a rewrite that goes on"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY splits a rewrite into partial screens")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  local held = child.lua(
+    [[
+    local buf, host = ...
+    local console = require("omp_term.console")
+    console.detach(console.get(buf))
+    local c = assert(console.reattach(host))
+    -- The replay is collected for a moment in case it ends in the middle of a rewrite.
+    vim.wait(2000, function() return not c.held end, 20)
+    console.relay(c.buf, "\27[Hupdate" .. ("a line\r\n"):rep(20))
+    return c.held ~= nil
+  ]],
+    { buf, host }
+  )
+  eq(false, held)
+end
+
 T["a scrollback clear split across two reads still starts a rewrite"] = function()
   if vim.fn.has("win32") == 0 then
     test.skip("only ConPTY splits a rewrite into partial screens")

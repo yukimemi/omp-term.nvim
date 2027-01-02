@@ -210,7 +210,8 @@ local function await_rewrite(c, held)
       if now >= held.quiet then
         if held.checked then
           release(c)
-          c.paused = held
+          -- Only a rewrite omp began by clearing the scrollback can go on; other output that pauses is at its end.
+          c.paused = held.rewriting and held or nil
           return
         end
         -- Neovim may have been busy all the while, with more output waiting to be read.
@@ -997,7 +998,7 @@ function M.reattach(host, win, on_open)
   register(c)
   -- The output so far may end in the middle of a rewrite.
   if windows and last[3] ~= "" then
-    hold(c, nudged and REWRITE_START or REWRITE_QUIET, true)
+    hold(c, nudged and REWRITE_START or REWRITE_QUIET)
   end
   watch()
   if on_open then
