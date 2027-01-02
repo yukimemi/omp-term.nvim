@@ -455,7 +455,12 @@ fails every night and no template update ever reaches the repo.
 - **A terminal resize is expensive.** Behind ConPTY, omp answers any size change by clearing the scrollback and
   writing its whole transcript again. Its synchronized updates (DEC 2026) do not survive ConPTY, so every
   half-written screen would show. Hence: the prompt split never resizes the terminal (`height_win` in `console.lua`, a
-  hidden window on the console's buffer), attaching keeps the host's width when the window is at most 4 columns
-  wider, and after a real resize the console collects the rewrite and renders it once (`hold` / `release`).
+  hidden window on the console's buffer), the terminal keeps its width while that fits and leaves at most 4 columns
+  unused (`sync_size`), and after a real resize the console collects the rewrite and renders it once (`hold` /
+  `release`).
+- **Line numbers must not resize the terminal.** The gutter grows with the number of lines, and a rewrite changes that
+  number: following the gutter causes one rewrite after another. The width chosen on Windows leaves room for the line
+  numbers of a full scrollback. Neovim resets the width of a 'statuscolumn' whenever the number of lines changes, so
+  `textoff` is only right after a redraw: measure it in the decoration provider's `on_end`, never elsewhere.
 - The host drops output from before the last full clear (`CSI 2 J` `CSI 3 J`): none of it can show any more. The
   title and the modes set before it are kept.
