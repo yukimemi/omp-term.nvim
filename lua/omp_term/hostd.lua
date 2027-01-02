@@ -13,6 +13,8 @@ local LOG_LIMIT = 4 * 1024 * 1024
 -- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).
 local REPAINT_DELAY = 100
 local CLEAR_ALL = "\27[2J\27[3J"
+-- DEC private modes that switch to the alternate screen.
+local ALTERNATE_SCREEN = { ["47"] = true, ["1047"] = true, ["1049"] = true }
 
 -- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
 -- only replays correctly at the size it was written for.
@@ -231,7 +233,10 @@ end
 --- leave the rows outside them alone, so they do not count.
 ---@return boolean
 local function replaces_screen()
-  local alternate = base.decset["1049"] == "h"
+  local alternate = false
+  for mode in pairs(ALTERNATE_SCREEN) do
+    alternate = alternate or base.decset[mode] == "h"
+  end
   local margins = base.margins
   for _, seg in ipairs(segs) do
     -- Colors, erasing in a row, moving right, and these two modes do not leave the run.
@@ -239,9 +244,11 @@ local function replaces_screen()
     for at, run in data:gmatch("()([^\27]+)") do
       -- Only a run after an ESC starts with an escape sequence; the log itself may start with plain text.
       local escaped = at > 1
-      local switch = escaped and run:match("^%[%?1049([hl])")
-      if switch then
-        alternate = switch == "h"
+      local switched, final = run:match("^%[%?([%d;]*)([hl])")
+      for mode in (escaped and switched or ""):gmatch("%d+") do
+        if ALTERNATE_SCREEN[mode] then
+          alternate = final == "h"
+        end
       end
       local params = escaped and run:match("^%[([%d;]*)r")
       if params then

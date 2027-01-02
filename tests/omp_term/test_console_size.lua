@@ -607,6 +607,7 @@ T["the host asks for a repaint only if the trimmed log leaves older rows on the 
     { "lines", false },
     { "updates", true },
     { "alternate", true },
+    { "alternate 1047", true },
     { "margins", true },
     { "dropped margins", true },
     { "reset margins", false },
@@ -625,8 +626,9 @@ T["the host asks for a repaint only if the trimmed log leaves older rows on the 
   local fixture = [[lua
     -- The text starts with "c", which must not pass for a terminal reset where the trimmed log starts with it.
     local kind, text = %q, "c" .. ("x"):rep(69)
-    if kind == "alternate" then io.write("\27[?1049h") end
-    if kind ~= "lines" and kind ~= "alternate" then io.write("\27[1;1Hheader") end
+    local alternate = kind == "alternate" and "1049" or kind == "alternate 1047" and "1047"
+    if alternate then io.write("\27[?" .. alternate .. "h") end
+    if kind ~= "lines" and not alternate then io.write("\27[1;1Hheader") end
     if kind == "dropped margins" or kind == "reset margins" then io.write("\27[2;24r") end
     for i = 1, 70000 do
       local update = kind == "updates" or kind == "margins"
@@ -634,7 +636,7 @@ T["the host asks for a repaint only if the trimmed log leaves older rows on the 
     end
     if kind == "margins" then io.write("\27[2;24r\27[24;1H" .. ("\r\n"):rep(48)) end
     if kind == "reset margins" then io.write("\27[r\27[24;1H" .. ("\r\n"):rep(48)) end
-    if kind == "alternate" then io.write("\27[?1049l") end
+    if alternate then io.write("\27[?" .. alternate .. "l") end
     io.flush()
     vim.fn.writefile({}, %q)
   ]]
