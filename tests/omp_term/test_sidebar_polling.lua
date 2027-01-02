@@ -553,6 +553,21 @@ local function answer(text)
   end
 end
 
+T["keeps notes colored after a colorscheme drops a definition made before the sidebar loaded"] = function()
+  -- A child of its own: the default link must not have been set before.
+  local child = test.new_child_neovim()
+  child.start({ "-u", "NONE" })
+  test.finally(child.stop)
+  child.lua([[
+    vim.opt.runtimepath:prepend(vim.fn.getcwd())
+    vim.cmd("highlight OmpSessionsNote guifg=#ff00ff")
+    require("omp_term.sidebar")
+  ]])
+  eq(child.lua_get("vim.api.nvim_get_hl(0, { name = 'OmpSessionsNote' }).fg"), 0xff00ff)
+  child.cmd("colorscheme quiet")
+  eq(child.lua_get("vim.api.nvim_get_hl(0, { name = 'OmpSessionsNote' }).link"), "DiagnosticWarn")
+end
+
 T["keeps a mark and a note on a conversation as it moves from History to Running"] = function()
   transcript("waiting", "Waiting session")
   transcript("other", "Other session")
@@ -564,6 +579,10 @@ T["keeps a mark and a note on a conversation as it moves from History to Running
   answer("  ask again\non Monday ")
   press("c")
   eq(vim.fn.search("^○ ★ Waiting session\\n.*\\n  » ask again$", "cw") > 0, true)
+  local row = vim.fn.search("^  » ask again$", "cw") - 1
+  local ns = api.nvim_create_namespace("omp_term_sessions")
+  local marks = api.nvim_buf_get_extmarks(0, ns, { row, 0 }, { row, -1 }, { details = true })
+  eq(marks[1][4].hl_group, "OmpSessionsNote")
   eq(sidebar_text():find("○ Other session", 1, true) ~= nil, true)
 
   -- Another editor shows the same notes: nothing is left in memory.

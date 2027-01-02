@@ -111,6 +111,9 @@ to the conversation: they stay when it moves between Running and History, after 
 machine. A conversation started with `/new` has none yet. Notes work on Magi chats too, but not on a session omp has
 not saved yet. They are kept in `omp-term/notes/` under `stdpath("state")`, and omp never sees them.
 
+Note lines use the `OmpSessionsNote` highlight group, which links to `DiagnosticWarn` unless you or your colorscheme
+define it.
+
 Saved history and ownership checks refresh independently. The next check starts 10 seconds after the previous one
 finishes. Automatic refresh pauses when the sidebar is hidden or Neovim loses focus. Reopening shows cached results
 immediately, and only overdue work resumes.
