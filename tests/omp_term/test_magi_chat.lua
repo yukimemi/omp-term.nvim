@@ -352,6 +352,188 @@ T["opens the full chat ID, renders live and persisted messages, and sends the mu
   eq(lines(draft), { "Changed during submission" })
 end
 
+-- A console whose program never exits by itself: its exit would close the prompt too.
+local function running_console()
+  return assert(require("omp_term.console").open({ vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE" }, root))
+end
+
+local function prompts()
+  return vim.tbl_filter(function(win)
+    return vim.b[api.nvim_win_get_buf(win)].omp_prompt_for ~= nil
+  end, api.nvim_tabpage_list_wins(0))
+end
+
+T["switching from one chat to another leaves only the new chat's prompt"] = function()
+  local chat = open_chat()
+  local scope = require("omp_term.magi_client").scope(omp.config)
+  local win = api.nvim_get_current_win()
+  key("<CR>")
+  vim.cmd("stopinsert")
+  local draft = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(draft, 0, -1, false, { "Unsent" })
+  require("omp_term.magi_chat").open(scope, { id = "task-other", title = "Other chat" })
+  local other = api.nvim_get_current_buf()
+  eq(other ~= chat, true)
+  eq(api.nvim_get_current_win(), win)
+  wait_for(function()
+    return #prompts() == 0
+  end)
+  key("<CR>")
+  eq(#prompts(), 1)
+  eq(vim.b.omp_prompt_for, other)
+  eq(lines(draft), { "Unsent" })
+end
+
+T["opening a chat over a console leaves only the chat's prompt"] = function()
+  local c = running_console()
+  omp.prompt()
+  vim.cmd("stopinsert | wincmd p")
+  eq(#prompts(), 1)
+  local chat = open_chat()
+  wait_for(function()
+    return #prompts() == 0
+  end)
+  eq(vim.fn.jobwait({ c.job }, 0), { -1 })
+  key("<CR>")
+  eq(#prompts(), 1)
+  eq(vim.b.omp_prompt_for, chat)
+  vim.fn.jobstop(c.job)
+  vim.fn.jobwait({ c.job }, 2000)
+end
+
+T["a chat opens from a sidebar that was opened in the console's prompt"] = function()
+  local c = running_console()
+  local win = api.nvim_get_current_win()
+  omp.prompt()
+  vim.cmd("stopinsert")
+  eq(vim.wo.winfixbuf, true)
+  local chat = open_chat()
+  eq(vim.bo[chat].filetype, "omp-magi")
+  eq(api.nvim_get_current_win(), win)
+  vim.fn.jobstop(c.job)
+  vim.fn.jobwait({ c.job }, 2000)
+end
+
+T["a relative opener that returns to a console's prompt opens the chat in the console's window"] = function()
+  local c = running_console()
+  local win = api.nvim_get_current_win()
+  omp.prompt()
+  vim.cmd("stopinsert")
+  omp.setup({ magi = true, magi_url = base, opener = "wincmd p" })
+  local entered
+  local id = api.nvim_create_autocmd("WinEnter", {
+    callback = function()
+      entered = api.nvim_get_current_win()
+    end,
+  })
+  -- Straight from the prompt, whose previous window is the console.
+  require("omp_term.magi_chat").open(require("omp_term.magi_client").scope(omp.config), {
+    id = "task-other",
+    title = "Other chat",
+  })
+  api.nvim_del_autocmd(id)
+  eq(vim.bo.filetype, "omp-magi")
+  eq(api.nvim_get_current_win(), win)
+  eq(entered, win)
+  vim.fn.jobstop(c.job)
+  vim.fn.jobwait({ c.job }, 2000)
+end
+
+T["a compound relative opener from a console's prompt opens the chat in the console's window"] = function()
+  local c = running_console()
+  local win = api.nvim_get_current_win()
+  omp.prompt()
+  vim.cmd("stopinsert")
+  omp.setup({ magi = true, magi_url = base, opener = "wincmd p | enew" })
+  require("omp_term.magi_chat").open(require("omp_term.magi_client").scope(omp.config), {
+    id = "task-other",
+    title = "Other chat",
+  })
+  eq(vim.bo.filetype, "omp-magi")
+  eq(api.nvim_get_current_win(), win)
+  vim.fn.jobstop(c.job)
+  vim.fn.jobwait({ c.job }, 2000)
+end
+
+T["a compound relative opener from a sidebar opened in a console's prompt still opens the chat"] = function()
+  local c = running_console()
+  omp.prompt()
+  vim.cmd("stopinsert")
+  omp.config.opener = "wincmd p | enew"
+  local chat = open_chat()
+  eq(vim.bo[chat].filetype, "omp-magi")
+  eq(vim.b.omp_prompt_for, nil)
+  vim.fn.jobstop(c.job)
+  vim.fn.jobwait({ c.job }, 2000)
+end
+
+T["an opener that opens a tab from a console's prompt enters it once"] = function()
+  local c = running_console()
+  omp.prompt()
+  vim.cmd("stopinsert")
+  local tab = api.nvim_get_current_tabpage()
+  omp.config.opener = "tabnew"
+  local entered = 0
+  local id = api.nvim_create_autocmd("TabEnter", {
+    callback = function()
+      entered = entered + 1
+    end,
+  })
+  local chat = open_chat()
+  api.nvim_del_autocmd(id)
+  eq(vim.bo[chat].filetype, "omp-magi")
+  eq(api.nvim_get_current_tabpage() ~= tab, true)
+  eq(entered, 1)
+  vim.cmd("tabonly")
+  vim.fn.jobstop(c.job)
+  vim.fn.jobwait({ c.job }, 2000)
+end
+
+T["removing the other windows keeps the tab of the last Magi prompt"] = function()
+  open_chat()
+  key("<CR>")
+  vim.cmd("stopinsert")
+  local prompt = api.nvim_get_current_win()
+  vim.cmd("tabnew")
+  local other = api.nvim_get_current_tabpage()
+  vim.cmd("tabprevious")
+  local tab = api.nvim_get_current_tabpage()
+  vim.cmd("only")
+  wait_for(function()
+    return vim.bo[api.nvim_win_get_buf(prompt)].filetype == ""
+  end)
+  eq(api.nvim_win_is_valid(prompt), true)
+  eq(api.nvim_get_current_tabpage(), tab)
+  eq(api.nvim_tabpage_is_valid(other), true)
+end
+
+T["a chat takes over a locked prompt left without its console"] = function()
+  local c = running_console()
+  local win = api.nvim_get_current_win()
+  omp.prompt()
+  vim.cmd("stopinsert")
+  vim.cmd("noautocmd call nvim_win_close(" .. win .. ", v:true)")
+  eq(vim.wo.winfixbuf, true)
+  -- A persistent console keeps such a window to hold the terminal's height.
+  local hidden = api.nvim_open_win(c.buf, false, {
+    relative = "editor",
+    row = 0,
+    col = 0,
+    width = 10,
+    height = 5,
+    hide = true,
+    focusable = false,
+    noautocmd = true,
+  })
+  local chat = open_chat()
+  eq(vim.bo[chat].filetype, "omp-magi")
+  eq(api.nvim_get_current_win() ~= hidden, true)
+  eq(vim.wo.winfixbuf, false)
+  api.nvim_win_close(hidden, true)
+  vim.fn.jobstop(c.job)
+  vim.fn.jobwait({ c.job }, 2000)
+end
+
 T["keeps an uncertain draft through reconnect without replay and handles paused and closed chats"] = function()
   local chat = open_chat()
   respond(request(path .. "/core"), 200, core(false))
