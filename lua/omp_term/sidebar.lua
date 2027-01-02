@@ -287,15 +287,68 @@ local function note_id(entry)
   return type(id) == "string" and id ~= "" and id or nil
 end
 
+--- Group items by repository, in the order the repositories first appear.
+---@param cwd_of fun(item: table): string
+local function by_repo(items, cwd_of)
+  local groups, by_key, names = {}, {}, {}
+  for _, item in ipairs(items) do
+    local root = sessions.repo(cwd_of(item))
+    local key = sessions.path_key(root)
+    local repo = by_key[key]
+    if not repo then
+      repo = { key = key, root = root, name = project(root), items = {} }
+      by_key[key] = repo
+      groups[#groups + 1] = repo
+      names[repo.name] = (names[repo.name] or 0) + 1
+    end
+    repo.items[#repo.items + 1] = item
+  end
+  for _, repo in ipairs(groups) do
+    if names[repo.name] > 1 then
+      repo.name = project(vim.fs.dirname(repo.root)) .. "/" .. repo.name
+    end
+  end
+  return groups
+end
+
+--- Fold each repository. Replacing the lines drops the folds, so `view.open` carries their state over.
+local function fold(view, folds)
+  for _, repo in ipairs(folds) do
+    vim.cmd(("%d,%dfold"):format(repo.first, repo.last))
+    if view.open[repo.key] then
+      vim.cmd(repo.first .. "foldopen")
+    end
+  end
+end
+
+--- The cursor line, or the visible header when that line is hidden in a closed fold.
+local function cursor_line(view)
+  return api.nvim_win_call(view.win, function()
+    local line = vim.fn.line(".")
+    local header = vim.fn.foldclosed(line)
+    return header == -1 and line or header
+  end)
+end
+
+local function remember_folds(view)
+  -- With 'foldenable' off, as some plugins do during a search, every fold looks open.
+  if not vim.wo.foldenable then
+    return
+  end
+  for _, repo in ipairs(view.folds or {}) do
+    view.open[repo.key] = vim.fn.foldclosed(repo.first) == -1
+  end
+end
+
 local function render(view, list, paths, ids)
-  local lines, entries, headings, highlights = {}, {}, {}, {}
+  local lines, entries, headings, highlights, folds = {}, {}, {}, {}, {}
   local note_for = notes.reader()
   local function highlight(line, col, text, group)
-    highlights[line] = { col = col, end_col = col + #text, hl_group = group }
+    highlights[#highlights + 1] = { line = line, col = col, end_col = col + #text, hl_group = group }
   end
-  local function heading(text)
+  local function heading(text, group)
     lines[#lines + 1] = text
-    headings[#headings + 1] = #lines - 1
+    headings[#headings + 1] = { line = #lines - 1, hl_group = group or "Title" }
   end
   local function row(entry, icon, name, detail)
     local note = note_for(note_id(entry)) or {}
@@ -313,11 +366,51 @@ local function render(view, list, paths, ids)
       lines[#lines + 1] = "  " .. text
       entries[#lines] = entry
     end
+    return note.mark
+  end
+  --- The header also tells what a closed fold hides: marks, and the most urgent state.
+  local function tree(section, items, cwd_of, draw)
+    for _, repo in ipairs(by_repo(items, cwd_of)) do
+      local key = section .. ":" .. repo.key
+      if view.open[key] == nil then
+        view.open[key] = repo.key == sessions.path_key(sessions.repo(view.cwd))
+      end
+      heading("", "Directory")
+      local header = #lines
+      entries[header] = { key = key, repo = true }
+      local marked, state
+      for _, item in ipairs(repo.items) do
+        local mark, item_state = draw(item, repo)
+        marked = marked or mark
+        if item_state == "input required" or (item_state == "busy" and not state) then
+          state = item_state
+        end
+      end
+      local text = ("%s (%d)"):format(repo.name, #repo.items)
+      if marked then
+        text = text .. " ★"
+        highlight(header - 1, #text - #"★", "★", "DiagnosticWarn")
+      end
+      if state then
+        text = text .. " · " .. state
+        highlight(header - 1, #text - #state, state, status_hl[state])
+      end
+      lines[header] = text
+      folds[#folds + 1] = { key = key, first = header, last = #lines }
+    end
+  end
+  --- Name the directory only where it says more than the repository, as a worktree does.
+  local function place(cwd, repo)
+    return sessions.path_key(cwd) ~= repo.key and project(cwd) or nil
+  end
+  local function item_cwd(item)
+    local _, cwd = describe(item)
+    return item.session and item.session.cwd or cwd
   end
   heading("OMP SESSIONS")
   heading("Running")
-  for _, item in ipairs(list) do
-    local c, s, h, collab = item.console, item.session, item.host, item.collab
+  tree("running", list, item_cwd, function(item, repo)
+    local c, h, collab = item.console, item.host, item.collab
     local shown = false
     if c then
       for _, win in ipairs(api.nvim_tabpage_list_wins(view.tab)) do
@@ -327,14 +420,15 @@ local function render(view, list, paths, ids)
         end
       end
     end
-    local name, cwd = describe(item)
+    local name = describe(item)
     local state = status(collab)
     local visibility = c and (shown and "shown" or "hidden")
       or (h and "detached")
       or (collab and "collab" or "external")
     highlight(#lines + 1, 2, state, status_hl[state])
-    row(item, "●", name, state .. " · " .. visibility .. " · " .. project(s and s.cwd or cwd))
-  end
+    local where = place(item_cwd(item), repo)
+    return row(item, "●", name, state .. " · " .. visibility .. (where and " · " .. where or "")), state
+  end)
   if #list == 0 then
     lines[#lines + 1] = "  (none)"
   end
@@ -374,37 +468,47 @@ local function render(view, list, paths, ids)
   end
   lines[#lines + 1] = ""
   heading("History")
-  local count = 0
+  local saved = {}
   for _, s in ipairs(history) do
     if not paths[s.key] and not ids[s.id] then
-      row({ key = s.path, session = s }, "○", s.name, project(s.cwd) .. " · " .. os.date("%m-%d %H:%M", s.modified))
-      count = count + 1
+      saved[#saved + 1] = { key = s.path, session = s }
     end
   end
-  if count == 0 then
+  tree("history", saved, item_cwd, function(item, repo)
+    local s = item.session
+    local where = place(s.cwd, repo)
+    return row(item, "○", s.name, (where and where .. " · " or "") .. os.date("%m-%d %H:%M", s.modified))
+  end)
+  if #saved == 0 then
     lines[#lines + 1] = scanning and "  (loading…)" or "  (none)"
   end
-  local cursor = api.nvim_win_get_cursor(view.win)
-  local previous = view.entries and view.entries[cursor[1]]
+  local cursor = cursor_line(view)
+  local previous = view.entries and view.entries[cursor]
   view.entries = entries
   local changed = not vim.deep_equal(view.lines, lines)
   if changed then
     view.lines = lines
-    vim.bo[view.buf].modifiable = true
-    api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
-    vim.bo[view.buf].modifiable = false
+    api.nvim_win_call(view.win, function()
+      remember_folds(view)
+      vim.bo[view.buf].modifiable = true
+      api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
+      vim.bo[view.buf].modifiable = false
+      vim.cmd("normal! zE")
+      fold(view, folds)
+    end)
+    view.folds = folds
   end
   if changed or not vim.deep_equal(view.highlights, highlights) then
     view.highlights = highlights
     api.nvim_buf_clear_namespace(view.buf, ns, 0, -1)
     for _, line in ipairs(headings) do
-      api.nvim_buf_set_extmark(view.buf, ns, line, 0, { line_hl_group = "Title" })
+      api.nvim_buf_set_extmark(view.buf, ns, line.line, 0, { line_hl_group = line.hl_group })
     end
-    for line, mark in pairs(highlights) do
-      api.nvim_buf_set_extmark(view.buf, ns, line, mark.col, { end_col = mark.end_col, hl_group = mark.hl_group })
+    for _, mark in ipairs(highlights) do
+      api.nvim_buf_set_extmark(view.buf, ns, mark.line, mark.col, { end_col = mark.end_col, hl_group = mark.hl_group })
     end
   end
-  local target = math.min(cursor[1], #lines)
+  local target = math.min(cursor, #lines)
   if previous and (not entries[target] or entries[target].key ~= previous.key) then
     target = 1
     for i = 1, #lines do
@@ -414,7 +518,7 @@ local function render(view, list, paths, ids)
       end
     end
   end
-  if changed or target ~= cursor[1] then
+  if changed or target ~= cursor then
     api.nvim_win_set_cursor(view.win, { target, 0 })
   end
 end
@@ -920,17 +1024,27 @@ attend = function(list, events, jumping)
 end
 
 local function reset_window_options()
-  vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline<")
+  vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline< statuscolumn<")
+  vim.cmd("setlocal foldenable< foldmethod< foldtext< foldcolumn< fillchars< winhighlight<")
 end
 
 local function set_sidebar_window_options(win)
-  local opts = vim.wo[win]
+  -- Local values only: the window's global ones apply to whatever buffer it or its splits show next.
+  local opts = vim.wo[win][0]
   opts.winfixwidth = true
   opts.number = false
   opts.relativenumber = false
   opts.signcolumn = "no"
   opts.wrap = false
   opts.cursorline = true
+  -- A custom column would hide the fold column, which shows the tree.
+  opts.statuscolumn = ""
+  opts.foldenable = true
+  opts.foldmethod = "manual"
+  opts.foldtext = ""
+  opts.foldcolumn = "2"
+  opts.fillchars = "foldopen:▾,foldclose:▸,foldsep:│,fold: ,eob: "
+  opts.winhighlight = "Folded:Normal"
 end
 
 local function no_split_room(err)
@@ -1024,7 +1138,7 @@ local function open_external(view, entry)
     if visible() ~= view or api.nvim_get_current_win() ~= view.win then
       return
     end
-    local selected = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+    local selected = view.entries[cursor_line(view)]
     if not selected or selected.key ~= entry.key then
       return
     end
@@ -1040,12 +1154,12 @@ local function open_external(view, entry)
 end
 
 local function open_browser(view)
-  local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+  local entry = view.entries[cursor_line(view)]
   local function active()
     if visible() ~= view or api.nvim_get_current_win() ~= view.win then
       return false
     end
-    local selected = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+    local selected = view.entries[cursor_line(view)]
     return selected and selected.key == entry.key
   end
   if entry and entry.magi_chat and view.magi then
@@ -1060,7 +1174,7 @@ end
 --- Change the note of the row under the cursor.
 ---@param change fun(id: string, done: fun())
 local function annotate(view, change)
-  local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+  local entry = view.entries[cursor_line(view)]
   local id = entry and note_id(entry)
   if not id then
     return vim.notify("omp: this row has no saved session to put a note on", vim.log.levels.WARN)
@@ -1087,8 +1201,12 @@ local function toggle_mark(id, done)
 end
 
 local function open_row(view)
-  local entry = view.entries[api.nvim_win_get_cursor(view.win)[1]]
+  local entry = view.entries[cursor_line(view)]
   if not entry then
+    return
+  end
+  if entry.repo then
+    vim.cmd("normal! za")
     return
   end
   if entry.magi_chat then
@@ -1169,6 +1287,8 @@ function M.toggle()
     return
   end
   local origin = api.nvim_get_current_win()
+  local here = current_console()
+  local cwd = here and here.cwd or vim.fn.getcwd()
   local config = require("omp_term").config
   vim.cmd("stopinsert")
   vim.cmd("topleft " .. config.sessions_width .. "vsplit")
@@ -1179,7 +1299,7 @@ function M.toggle()
   vim.bo[buf].filetype = "omp-sessions"
   vim.bo[buf].modifiable = false
   set_sidebar_window_options(win)
-  view = { tab = tab, win = win, buf = buf, origin = origin, entries = {} }
+  view = { tab = tab, win = win, buf = buf, origin = origin, cwd = cwd, open = {}, entries = {} }
   views[tab] = view
   local function map(key, callback, desc)
     -- Do not wait for longer global mappings such as `cs`.
@@ -1187,7 +1307,7 @@ function M.toggle()
   end
   map("<CR>", function()
     open_row(view)
-  end, "open session")
+  end, "open session or fold repository")
   require("omp_term.chat_buffer").bind_browser(buf, function()
     open_browser(view)
   end)

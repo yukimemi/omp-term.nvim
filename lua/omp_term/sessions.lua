@@ -4,6 +4,8 @@ local cached_reads = {}
 local HEADER = 32768
 -- Reuse active prefixes while the bytes read cannot have changed.
 local active_reads, crumbs = {}, {}
+-- Directory -> root of its git repository, or false outside one; "owner/name" -> root of that repository.
+local repos, slugs = {}, {}
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -268,6 +270,60 @@ function M.path_key(path)
   return vim.fn.has("win32") == 1 and normalized:lower() or normalized
 end
 
+local function find_repo(cwd, fs)
+  local dir = vim.fs.normalize(vim.fs.abspath(cwd))
+  while true do
+    local link = vim.fs.joinpath(dir, ".git")
+    local stat = fs(uv.fs_stat, link)
+    if stat then
+      if stat.type == "file" then
+        -- A linked worktree belongs to the repository that owns it; a submodule is one of its own.
+        local target = vim.fs.normalize((prefix(link, fs) or ""):match("^gitdir: ([^\r\n]+)") or "")
+        if not target:match("^%a:") and target:sub(1, 1) ~= "/" then
+          target = vim.fs.normalize(vim.fs.joinpath(dir, target))
+        end
+        local common = target:match("^(.+)/worktrees/[^/]+$")
+        dir = common and (common:match("^(.+)/%.git$") or common) or dir
+      end
+      repos[cwd] = dir
+      local slug = dir:match("([^/]+/[^/]+)$")
+      if slug then
+        slug = M.path_key(slug)
+        slugs[slug] = slugs[slug] or dir
+      end
+      return
+    end
+    local parent = vim.fs.dirname(dir)
+    if parent == dir then
+      repos[cwd] = false
+      return
+    end
+    dir = parent
+  end
+end
+
+--- The repository a directory belongs to, or the directory itself outside one.
+--- A removed worktree no longer links to its repository, but worktree tools put <owner>/<name> in its path.
+---@param cwd string
+---@return string
+function M.repo(cwd)
+  if repos[cwd] == nil then
+    find_repo(cwd, sync)
+  end
+  if repos[cwd] then
+    return repos[cwd]
+  end
+  local parent
+  for part in M.path_key(cwd):gmatch("[^/]+") do
+    local root = parent and slugs[parent .. "/" .. part]
+    if root then
+      return root
+    end
+    parent = part
+  end
+  return vim.fs.normalize(cwd)
+end
+
 --- Ask omp about ownership, without taking a lease or reading the transcripts.
 function M.lease(ids, callback, allowed)
   local held, unknown = {}, {}
@@ -364,6 +420,7 @@ local function collect(excluded, checkpoint, probe)
     return a.path < b.path
   end)
   local out, reads, live = {}, {}, {}
+  local looked_up = {}
   for _, candidate in ipairs(candidates) do
     local owned = held and candidate.id and held[candidate.id]
     if owned or #out < config.sessions_limit then
@@ -387,6 +444,11 @@ local function collect(excluded, checkpoint, probe)
       if session then
         candidate.session = session
         reads[candidate.path] = candidate
+        -- Look again where there was no repository: one may have been created since.
+        if not repos[session.cwd] and not looked_up[session.cwd] then
+          looked_up[session.cwd] = true
+          find_repo(session.cwd, async)
+        end
         if held and held[session.id] then
           live[#live + 1] = session
         else
