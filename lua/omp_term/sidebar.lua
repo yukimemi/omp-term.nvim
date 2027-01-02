@@ -1050,7 +1050,7 @@ end
 
 local function reset_window_options()
   vim.cmd("setlocal winfixwidth< number< relativenumber< signcolumn< wrap< cursorline< statuscolumn<")
-  vim.cmd("setlocal foldenable< foldmethod< foldtext< foldcolumn< fillchars< winhighlight<")
+  vim.cmd("setlocal foldenable< foldmethod< foldminlines< foldtext< foldcolumn< fillchars< winhighlight<")
 end
 
 -- 'fillchars' takes only single-cell characters, and setcellwidths() can widen any glyph. The preferred ones do not
@@ -1072,6 +1072,7 @@ local function set_sidebar_window_options(win)
   opts.statuscolumn = ""
   opts.foldenable = true
   opts.foldmethod = "manual"
+  opts.foldminlines = 1
   opts.foldtext = ""
   opts.foldcolumn = "2"
   opts.fillchars = ("foldopen:%s,foldclose:%s,foldsep:%s,fold: ,eob: "):format(

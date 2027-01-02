@@ -695,10 +695,17 @@ T["looks for a repository without blocking the sidebar"] = function()
   vim.cmd.OmpSessions()
   finish(collab, {
     code = 0,
-    stdout = vim.json.encode({ hosts = { { instanceId = "one", cwd = app .. "/sub", sessionName = "Working" } } }),
+    stdout = vim.json.encode({
+      hosts = {
+        { instanceId = "one", cwd = app .. "/sub", sessionName = "Working" },
+        { instanceId = "two", cwd = base .. "/slow/gone", sessionName = "Elsewhere" },
+      },
+    }),
   })
   eq(sidebar_text():find("\nsub (1)\n", 1, true) ~= nil, true)
   while #held > 0 do
+    -- A lookup that gets no answer may hold only one of libuv's few workers.
+    eq(#held, 1)
     table.remove(held, 1)()
     flush()
   end
@@ -707,7 +714,8 @@ T["looks for a repository without blocking the sidebar"] = function()
 end
 
 T["keeps the sidebar's window options out of windows split from it"] = function()
-  local names = { "number", "statuscolumn", "foldcolumn", "foldmethod", "foldtext", "fillchars", "winhighlight" }
+  local names =
+    { "number", "statuscolumn", "foldcolumn", "foldmethod", "foldminlines", "foldtext", "fillchars", "winhighlight" }
   local function options()
     local out = {}
     for _, name in ipairs(names) do
@@ -715,12 +723,13 @@ T["keeps the sidebar's window options out of windows split from it"] = function(
     end
     return out
   end
-  vim.wo.number, vim.wo.statuscolumn = true, "%l "
+  vim.wo.number, vim.wo.statuscolumn, vim.wo.foldminlines = true, "%l ", 10
   test.finally(function()
-    vim.wo.number, vim.wo.statuscolumn = false, ""
+    vim.wo.number, vim.wo.statuscolumn, vim.wo.foldminlines = false, "", 1
   end)
   local expected = options()
   vim.cmd.OmpSessions()
+  eq(vim.wo.foldminlines, 1)
   require("omp_term.sidebar").open_content("only")
   eq(vim.bo.filetype, "")
   eq(options(), expected)

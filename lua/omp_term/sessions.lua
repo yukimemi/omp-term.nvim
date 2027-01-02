@@ -7,8 +7,9 @@ local active_reads, crumbs = {}, {}
 -- Directory -> root of its git repository, or false outside one; "owner/name" -> root of that repository.
 -- `removed` holds the directories that no longer exist.
 local repos, slugs, removed = {}, {}, {}
--- Directory -> callbacks waiting for its lookup.
-local looking = {}
+-- Directory -> callbacks waiting for its lookup, and the directories still to look up.
+local looking, lookups = {}, {}
+local lookup_running = false
 
 local function storage(kind, profile)
   profile = profile or vim.env.OMP_PROFILE or vim.env.PI_PROFILE
@@ -273,16 +274,16 @@ function M.path_key(path)
   return vim.fn.has("win32") == 1 and normalized:lower() or normalized
 end
 
-local function find_repo(cwd, fs)
+local function find_repo(cwd)
   local dir = vim.fs.normalize(vim.fs.abspath(cwd))
   while true do
     -- Not vim.fs.joinpath(): it drops a slash from the leading `//` of a UNC path.
     local link = dir .. "/.git"
-    local stat = fs(uv.fs_stat, link)
+    local stat = async(uv.fs_stat, link)
     if stat then
       if stat.type == "file" then
         -- A linked worktree belongs to the repository that owns it; a submodule is one of its own.
-        local target = vim.fs.normalize((prefix(link, fs) or ""):match("^gitdir: ([^\r\n]+)") or "")
+        local target = vim.fs.normalize((prefix(link, async) or ""):match("^gitdir: ([^\r\n]+)") or "")
         if not target:match("^%a:") and target:sub(1, 1) ~= "/" then
           target = vim.fs.normalize(dir .. "/" .. target)
         end
@@ -292,14 +293,15 @@ local function find_repo(cwd, fs)
       repos[cwd] = dir
       local slug = dir:match("([^/]+/[^/]+)$")
       if slug then
-        slug = M.path_key(slug)
-        slugs[slug] = slugs[slug] or dir
+        -- The last one found wins: the repository may have been moved.
+        slugs[M.path_key(slug)] = dir
       end
       return
     end
     local parent = vim.fs.dirname(dir)
     if parent == dir then
-      removed[cwd] = fs(uv.fs_stat, cwd) == nil or nil
+      local _, err = async(uv.fs_stat, cwd)
+      removed[cwd] = err and (err:find("^ENOENT") or err:find("^ENOTDIR")) and true or nil
       repos[cwd] = false
       return
     end
@@ -307,22 +309,35 @@ local function find_repo(cwd, fs)
   end
 end
 
+--- Look up one directory at a time: unresponsive shares must not take every libuv worker from other file access.
+local function next_lookup()
+  local cwd = table.remove(lookups, 1)
+  lookup_running = cwd ~= nil
+  if not cwd then
+    return
+  end
+  run(function()
+    find_repo(cwd)
+  end, function()
+    local waiting = looking[cwd]
+    looking[cwd] = nil
+    next_lookup()
+    for _, callback in ipairs(waiting) do
+      callback()
+    end
+  end)
+end
+
 --- Look a directory up in the background; the callbacks waiting on it run when it is done.
 local function lookup(cwd)
-  local waiting = looking[cwd]
-  if not waiting then
-    waiting = {}
-    looking[cwd] = waiting
-    run(function()
-      find_repo(cwd, async)
-    end, function()
-      looking[cwd] = nil
-      for _, callback in ipairs(waiting) do
-        callback()
-      end
-    end)
+  if not looking[cwd] then
+    looking[cwd] = {}
+    lookups[#lookups + 1] = cwd
+    if not lookup_running then
+      next_lookup()
+    end
   end
-  return waiting
+  return looking[cwd]
 end
 
 --- The repository a directory belongs to, or the directory itself outside one.
