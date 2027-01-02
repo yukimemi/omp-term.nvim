@@ -19,6 +19,18 @@ local fixture = [[lua
   end)
 ]]
 
+-- vim.wait() hardly polls a condition that calls into the child: it runs to its timeout.
+local function eventually(condition)
+  local deadline = uv.hrtime() + 15e9
+  while not condition() do
+    if uv.hrtime() > deadline then
+      return false
+    end
+    uv.sleep(20)
+  end
+  return true
+end
+
 local state, host
 local T = test.new_set({
   hooks = {
@@ -32,7 +44,8 @@ local T = test.new_set({
     post_case = function()
       if host then
         uv.kill(host.omp_pid, "sigterm")
-        vim.wait(2000, function()
+        -- The host cannot quit once its directory is gone.
+        vim.wait(15000, function()
           local _, _, err = uv.kill(host.pid, 0)
           return err == "ESRCH"
         end, 20)
@@ -63,7 +76,7 @@ T["persistent PTY fits the gutter without widening on a ConPTY repaint"] = funct
 
   local function expect_width(expected, probed)
     local latest
-    local reached = vim.wait(2500, function()
+    local reached = eventually(function()
       local lines = child.api.nvim_buf_get_lines(buf, 0, -1, false)
       for i = #lines, 1, -1 do
         local report, mark = lines[i]:match("PTY width: (%d+)(!?)")
@@ -73,7 +86,7 @@ T["persistent PTY fits the gutter without widening on a ConPTY repaint"] = funct
         end
       end
       return false
-    end, 20)
+    end)
     if not reached then
       local screen = table.concat(child.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
       error(("expected PTY width %d, got %s:\n%s"):format(expected, tostring(latest), screen))
@@ -104,9 +117,9 @@ T["persistent PTY fits the gutter without widening on a ConPTY repaint"] = funct
   ]],
     { buf }
   )
-  assert(vim.wait(2500, function()
+  assert(eventually(function()
     return child.lua([[vim.cmd("redraw!"); return vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff]]) == 1
-  end, 20))
+  end))
   eq(width, child.api.nvim_win_get_width(0))
   -- Wait until the host has processed the redraw's resize messages before probing the actual PTY.
   child.lua([[return vim.rpcrequest(require("omp_term.console").get(...).rpc, "nvim_eval", "1")]], { buf })
@@ -152,7 +165,7 @@ local size_fixture = [[lua
   local probe = %q
   local tty = assert(vim.uv.new_tty(1, false))
   local last, answered
-  io.write("\27[?2004hbefore clear\r\n")
+  io.write("\27[?2004h\27]0;omp title\7before clear\r\n")
   io.flush()
   vim.uv.sleep(300)
   io.write("\27[H\27[2J\27[3Jafter clear\r\n")
@@ -193,9 +206,10 @@ local function screen(buf)
 end
 
 local function expect_screen(buf, text)
-  if not vim.wait(5000, function()
+  local found = eventually(function()
     return screen(buf):find(text, 1, true) ~= nil
-  end, 20) then
+  end)
+  if not found then
     error(("%q not found in:\n%s"):format(text, screen(buf)))
   end
 end
@@ -296,6 +310,70 @@ T["a rewritten transcript is rendered at once"] = function()
   eq(vim.NIL, child.lua([[relay("x"); return require("omp_term.console").get(...).held]], { buf }))
 end
 
+T["the hidden window follows the gutter and goes away when the split fails"] = function()
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  local win = child.api.nvim_get_current_win()
+  local width = child.api.nvim_win_get_width(win)
+  local function hidden_width()
+    return child.lua(
+      [[
+      vim.cmd("redraw!")
+      local hidden = require("omp_term.console").get(...).height_win
+      return hidden and vim.api.nvim_win_is_valid(hidden) and vim.api.nvim_win_get_width(hidden) or 0
+    ]],
+      { buf }
+    )
+  end
+  expect_screen(buf, "PTY size")
+  child.type_keys([[<C-\><C-n>]])
+  -- No room for a second window.
+  child.o.winheight = child.api.nvim_win_get_height(win)
+  child.o.winminheight = child.api.nvim_win_get_height(win)
+  eq(false, child.lua_get([[(pcall(require("omp_term").prompt))]]))
+  vim.wait(100)
+  eq(0, hidden_width())
+
+  child.o.winminheight = 1
+  child.o.winheight = 1
+  child.type_keys("<CR>", "<Esc>")
+  eq(width, hidden_width())
+  child.api.nvim_set_option_value("statuscolumn", "|||", { win = win })
+  hidden_width()
+  vim.wait(100)
+  eq(width - 3, hidden_width())
+end
+
+T["attaching keeps the host's width in a slightly wider window"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY makes omp rewrite its transcript after a resize")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  local width = child.api.nvim_win_get_width(0)
+  expect_screen(buf, ("PTY size: %dx"):format(width))
+  local function reattach(columns)
+    return child.lua(
+      [[
+      local buf, host, columns = ...
+      local console = require("omp_term.console")
+      console.detach(console.get(buf))
+      vim.o.columns = columns
+      local c = assert(console.reattach(host))
+      vim.cmd("redraw!")
+      vim.wait(100)
+      vim.cmd("redraw!")
+      return { c.buf, c.size[1] }
+    ]],
+      { buf, host, columns }
+    )
+  end
+  local attached = reattach(width + 4)
+  eq(width, attached[2])
+  buf = attached[1]
+  eq(width + 5, reattach(width + 5)[2])
+end
+
 T["the host drops output from before a full clear but keeps its modes"] = function()
   vim.fn.mkdir(state, "p")
   local buf = open_console(vim.fs.joinpath(state, "probe"), true)
@@ -324,6 +402,7 @@ T["the host drops output from before a full clear but keeps its modes"] = functi
   eq(nil, replay:find("before clear", 1, true))
   eq(true, replay:find("after clear", 1, true) ~= nil)
   eq(true, replay:find("\27[?2004h", 1, true) ~= nil)
+  eq(true, replay:find("\27]2;omp title\27\\", 1, true) ~= nil)
 end
 
 return T

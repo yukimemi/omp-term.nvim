@@ -47,8 +47,9 @@ local FULL_REPAINT = "\27[H"
 local REWRITE_START = 1000
 local REWRITE_QUIET = 500
 local REWRITE_LIMIT = 10000
--- The gutter of a new console grows by up to this many columns once its lines are drawn.
-local GUTTER_SLACK = 4
+-- Attaching keeps the host's width if the window is wider by up to this many columns: the gutter of a new console still
+-- grows once its lines are drawn, and a few unused columns cost less than a rewrite.
+local WIDTH_SLACK = 4
 
 local function changed()
   local sidebar = package.loaded["omp_term.sidebar"]
@@ -243,6 +244,7 @@ local function keep_height(c, info, height)
   end
 end
 
+--- The prompt's window counts whatever it shows: a plugin that borrows it for a moment must not resize the terminal.
 ---@param c OmpConsole
 local function sync_height(c)
   local pw = c.prompt_win
@@ -257,6 +259,12 @@ end
 function M.before_prompt(c, win)
   local info = vim.fn.getwininfo(win)[1]
   keep_height(c, info, info.height)
+  -- Lets go again if the split fails.
+  vim.schedule(function()
+    if alive(c) then
+      sync_height(c)
+    end
+  end)
 end
 
 --- Match Neovim's terminal dimensions: take the largest text width and height across its windows.
@@ -297,7 +305,7 @@ local function sync_size(c, attaching)
   local size = c.size
   -- A ConPTY repaint can change the gutter again by changing scrollback. Until the
   -- layout or gutter options change, only make the PTY narrower to avoid that loop.
-  if size and layout and (not layout_changed or (attaching and w - size[1] <= GUTTER_SLACK)) then
+  if size and layout and (not layout_changed or (attaching and w - size[1] <= WIDTH_SLACK)) then
     w = math.min(w, size[1])
   end
   if size and size[1] == w and size[2] == h then
@@ -353,7 +361,7 @@ local function ensure_autocmds()
     end,
     on_win = function(_, _, buf)
       local c = consoles[buf]
-      if c and c.host then
+      if c and (c.host or c.height_win) then
         drawn[buf] = c
       end
       return false
@@ -361,7 +369,22 @@ local function ensure_autocmds()
     on_end = function()
       for buf, c in pairs(drawn) do
         drawn[buf] = nil
-        sync_size(c)
+        if c.host then
+          sync_size(c)
+        end
+        local hidden = c.height_win
+        if hidden and vim.api.nvim_win_is_valid(hidden) then
+          local win = win_in_tab(buf, vim.api.nvim_win_get_tabpage(hidden))
+          local info = win and vim.fn.getwininfo(win)[1]
+          -- Windows cannot be changed while drawing.
+          if info and info.width - info.textoff ~= vim.api.nvim_win_get_width(hidden) then
+            vim.schedule(function()
+              if alive(c) then
+                sync_height(c)
+              end
+            end)
+          end
+        end
       end
     end,
   })

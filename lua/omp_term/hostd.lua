@@ -93,9 +93,12 @@ local function join(seg)
   return seg.parts[1] or ""
 end
 
---- Track the modes `data` sets: DEC private modes (alternate screen, bracketed paste, mouse, focus events…) and the
---- kitty keyboard protocol's flag stack.
+--- Track the modes `data` sets: DEC private modes (alternate screen, bracketed paste, mouse, focus events…), the
+--- kitty keyboard protocol's flag stack, and the terminal title.
 local function apply(state, data)
+  for title in data:gmatch("\27%][02];([^\7\27]*)") do
+    state.title = title
+  end
   for params, final in data:gmatch("\27%[%?([%d;]*)([hl])") do
     for p in params:gmatch("%d+") do
       if state.decset[p] == nil then
@@ -120,6 +123,9 @@ end
 
 local function modes(state)
   local out = {}
+  if state.title then
+    out[1] = "\27]2;" .. state.title .. "\27\\"
+  end
   for _, p in ipairs(state.order) do
     out[#out + 1] = "\27[?" .. p .. state.decset[p]
   end
