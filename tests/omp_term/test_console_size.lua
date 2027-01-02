@@ -623,7 +623,8 @@ T["the host asks for a repaint only if the trimmed log leaves older rows on the 
   vim.fn.mkdir(state, "p")
   local done = vim.fs.joinpath(state, "done")
   local fixture = [[lua
-    local kind, text = %q, ("x"):rep(70)
+    -- The text starts with "c", which must not pass for a terminal reset where the trimmed log starts with it.
+    local kind, text = %q, "c" .. ("x"):rep(69)
     if kind == "alternate" then io.write("\27[?1049h") end
     if kind ~= "lines" and kind ~= "alternate" then io.write("\27[1;1Hheader") end
     if kind == "dropped margins" or kind == "reset margins" then io.write("\27[2;24r") end

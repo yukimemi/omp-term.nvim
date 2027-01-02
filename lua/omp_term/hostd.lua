@@ -236,15 +236,17 @@ local function replaces_screen()
   for _, seg in ipairs(segs) do
     -- Colors, erasing in a row, moving right, and these two modes do not leave the run.
     local data = join(seg):gsub("\27%[[%d;:]*[mKXC]", ""):gsub("\27%[%?25[hl]", ""):gsub("\27%[%?2004[hl]", "")
-    for run in data:gmatch("[^\27]+") do
-      local switch = run:match("^%[%?1049([hl])")
+    for at, run in data:gmatch("()([^\27]+)") do
+      -- Only a run after an ESC starts with an escape sequence; the log itself may start with plain text.
+      local escaped = at > 1
+      local switch = escaped and run:match("^%[%?1049([hl])")
       if switch then
         alternate = switch == "h"
       end
-      local params = run:match("^%[([%d;]*)r")
+      local params = escaped and run:match("^%[([%d;]*)r")
       if params then
         margins = params
-      elseif run:sub(1, 1) == "c" or run:sub(1, 3) == "[!p" then
+      elseif escaped and (run:sub(1, 1) == "c" or run:sub(1, 3) == "[!p") then
         margins = ""
       end
       if not alternate and full_region(margins, seg.h) and select(2, run:gsub("\n", "")) >= 2 * seg.h then
