@@ -13,6 +13,8 @@ local LOG_LIMIT = 4 * 1024 * 1024
 -- Changing the size makes ConPTY repaint the screen; the nudge after trimming is undone after this delay (ms).
 local REPAINT_DELAY = 100
 local CLEAR_ALL = "\27[2J\27[3J"
+-- DEC private modes that switch to the alternate screen.
+local ALTERNATE_SCREEN = { ["47"] = true, ["1047"] = true, ["1049"] = true }
 
 -- Output is logged in segments, one per terminal size: ConPTY repaints with absolute cursor positions, so a segment
 -- only replays correctly at the size it was written for.
@@ -107,6 +109,18 @@ local function apply(state, data)
       state.decset[p] = final
     end
   end
+  -- The scroll margins: the last DECSTBM, or "" after a reset (DECSTR, RIS), which scrolls the whole screen again.
+  local last = 0
+  for at, params in data:gmatch("()\27%[([%d;]*)r") do
+    last, state.margins = at, params
+  end
+  for _, reset in ipairs({ "()\27c", "()\27%[!p" }) do
+    for at in data:gmatch(reset) do
+      if at > last then
+        last, state.margins = at, ""
+      end
+    end
+  end
   for op, args in data:gmatch("\27%[([<>=])([%d;]*)u") do
     local n = tonumber(args:match("^%d+"))
     if op == ">" then
@@ -199,6 +213,57 @@ local function trim()
   repaint_needed = true
 end
 
+--- Whether scroll margins `m` (DECSTBM parameters, nil if never set) let a line feed scroll every row of a screen `h`
+--- rows high.
+---@param m string?
+---@param h integer
+---@return boolean
+local function full_region(m, h)
+  local top, bottom = (m or ""):match("^(%d*);?(%d*)$")
+  if not top then
+    return false
+  end
+  top, bottom = tonumber(top) or 0, tonumber(bottom) or 0
+  return top <= 1 and (bottom == 0 or bottom >= h)
+end
+
+--- Whether the kept output replaces whatever was on the screen before it: an unbroken run of lines twice as long as the
+--- screen is high first moves to the last row and then scrolls everything older away. What is left of a rewrite longer
+--- than the log does that, and asking omp for another one would only fill the log again. Inside scroll margins, lines
+--- leave the rows outside them alone, so they do not count.
+---@return boolean
+local function replaces_screen()
+  local alternate = false
+  for mode in pairs(ALTERNATE_SCREEN) do
+    alternate = alternate or base.decset[mode] == "h"
+  end
+  local margins = base.margins
+  for _, seg in ipairs(segs) do
+    -- Colors, erasing in a row, moving right, and these two modes do not leave the run.
+    local data = join(seg):gsub("\27%[[%d;:]*[mKXC]", ""):gsub("\27%[%?25[hl]", ""):gsub("\27%[%?2004[hl]", "")
+    for at, run in data:gmatch("()([^\27]+)") do
+      -- Only a run after an ESC starts with an escape sequence; the log itself may start with plain text.
+      local escaped = at > 1
+      local switched, final = run:match("^%[%?([%d;]*)([hl])")
+      for mode in (escaped and switched or ""):gmatch("%d+") do
+        if ALTERNATE_SCREEN[mode] then
+          alternate = final == "h"
+        end
+      end
+      local params = escaped and run:match("^%[([%d;]*)r")
+      if params then
+        margins = params
+      elseif escaped and (run:sub(1, 1) == "c" or run:sub(1, 3) == "[!p") then
+        margins = ""
+      end
+      if not alternate and full_region(margins, seg.h) and select(2, run:gsub("\n", "")) >= 2 * seg.h then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 local function repaint()
   repaint_needed = false
   if height > 1 then
@@ -265,6 +330,9 @@ _G.omp_term_attach = function(chan, console_buf)
     return { error = "the session is shown in another editor" }
   end
   drop_cleared()
+  if repaint_needed and replaces_screen() then
+    repaint_needed = false
+  end
   -- Never change the PTY size behind a console's back, or attach during the temporary size change.
   if not repainting and repaint_needed then
     repaint()

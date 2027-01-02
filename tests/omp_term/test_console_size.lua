@@ -491,6 +491,67 @@ T["a long rewrite only shows complete screens"] = function()
   eq({ partial = false, complete = true }, seen)
 end
 
+T["a rewrite that pauses is collected again when it goes on"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY splits a rewrite into partial screens")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  vim.wait(1500)
+  local held = child.lua(
+    [[
+    local buf = ...
+    local console = require("omp_term.console")
+    local c, held = console.get(buf), {}
+    console.relay(buf, "\27[2J\27[3J")
+    vim.wait(1500, function() return not c.held end, 20)
+    held[1] = c.held ~= nil
+    console.relay(buf, "\27[Hhalf-written")
+    held[2] = c.held ~= nil
+    vim.wait(1500, function() return not c.held end, 20)
+    console.relay(buf, "a line\r\n")
+    held[3] = c.held ~= nil
+    local resume_by = c.paused.resume_by
+    console.relay(buf, ("many lines\r\n"):rep(20))
+    held[4] = c.held ~= nil
+    vim.wait(1500, function() return not c.held end, 20)
+    -- Lines alone do not extend the time.
+    held[6] = c.paused.resume_by == resume_by
+    -- Long after the rewrite, a full repaint is normal output.
+    c.paused.resume_by = vim.uv.now()
+    console.relay(buf, "\27[Hnormal")
+    held[5] = c.held ~= nil
+    return held
+  ]],
+    { buf }
+  )
+  eq({ false, true, false, true, false, true }, held)
+end
+
+T["output after a reattach is not taken for a rewrite that goes on"] = function()
+  if vim.fn.has("win32") == 0 then
+    test.skip("only ConPTY splits a rewrite into partial screens")
+  end
+  vim.fn.mkdir(state, "p")
+  local buf = open_console(vim.fs.joinpath(state, "probe"), true)
+  expect_screen(buf, "PTY size")
+  local held = child.lua(
+    [[
+    local buf, host = ...
+    local console = require("omp_term.console")
+    console.detach(console.get(buf))
+    local c = assert(console.reattach(host))
+    -- The replay is collected for a moment in case it ends in the middle of a rewrite.
+    vim.wait(2000, function() return not c.held end, 20)
+    console.relay(c.buf, "\27[Hupdate" .. ("a line\r\n"):rep(20))
+    return c.held ~= nil
+  ]],
+    { buf, host }
+  )
+  eq(false, held)
+end
+
 T["a scrollback clear split across two reads still starts a rewrite"] = function()
   if vim.fn.has("win32") == 0 then
     test.skip("only ConPTY splits a rewrite into partial screens")
@@ -539,6 +600,77 @@ T["a rewrite without a complete screen is rendered after the limit"] = function(
     { buf }
   )
   eq(true, shown ~= vim.NIL and shown < 11500)
+end
+
+T["the host asks for a repaint only if the trimmed log leaves older rows on the screen"] = test.new_set({
+  parametrize = {
+    { "lines", false },
+    { "updates", true },
+    { "alternate", true },
+    { "alternate 1047", true },
+    { "margins", true },
+    { "dropped margins", true },
+    { "reset margins", false },
+  },
+})
+
+T["the host asks for a repaint only if the trimmed log leaves older rows on the screen"]["output"] = function(
+  kind,
+  repaint
+)
+  if vim.fn.has("win32") == 1 then
+    test.skip("ConPTY does not pass enough output through to fill the log")
+  end
+  vim.fn.mkdir(state, "p")
+  local done = vim.fs.joinpath(state, "done")
+  local fixture = [[lua
+    -- The text starts with "c", which must not pass for a terminal reset where the trimmed log starts with it.
+    local kind, text = %q, "c" .. ("x"):rep(69)
+    local alternate = kind == "alternate" and "1049" or kind == "alternate 1047" and "1047"
+    if alternate then io.write("\27[?" .. alternate .. "h") end
+    if kind ~= "lines" and not alternate then io.write("\27[1;1Hheader") end
+    if kind == "dropped margins" or kind == "reset margins" then io.write("\27[2;24r") end
+    for i = 1, 70000 do
+      local update = kind == "updates" or kind == "margins"
+      io.write(update and ("\27[5;1H" .. text) or (text .. "\r\n"))
+    end
+    if kind == "margins" then io.write("\27[2;24r\27[24;1H" .. ("\r\n"):rep(48)) end
+    if kind == "reset margins" then io.write("\27[r\27[24;1H" .. ("\r\n"):rep(48)) end
+    if alternate then io.write("\27[?" .. alternate .. "l") end
+    io.flush()
+    vim.fn.writefile({}, %q)
+  ]]
+  child.lua(
+    [[
+    local root, state = ...
+    vim.opt.runtimepath:prepend(root)
+    vim.env.XDG_STATE_HOME = state
+  ]],
+    { uv.cwd(), state }
+  )
+  host = child.lua(
+    [[
+    local root, fixture = ...
+    local cmd = { vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "-c", fixture }
+    return assert(require("omp_term.host").spawn(cmd, root, nil, nil, { 80, 24 }))
+  ]],
+    { uv.cwd(), fixture:format(kind, done) }
+  )
+  assert(eventually(function()
+    return uv.fs_stat(done) ~= nil
+  end))
+  vim.wait(500)
+  local asked = child.lua(
+    [[
+    local rpc = assert(require("omp_term.host").connect(...))
+    local chan = vim.rpcrequest(rpc, "nvim_get_api_info")[1]
+    local state = vim.rpcrequest(rpc, "nvim_exec_lua", "return _G.omp_term_attach(...)", { chan, 0 })
+    vim.fn.chanclose(rpc)
+    return state.repaint == true
+  ]],
+    { host }
+  )
+  eq(repaint, asked)
 end
 
 T["the host drops output from before a full clear but keeps its modes"] = function()

@@ -464,3 +464,8 @@ fails every night and no template update ever reaches the repo.
   `textoff` is only right after a redraw: measure it in the decoration provider's `on_end`, never elsewhere.
 - The host drops output from before the last full clear (`CSI 2 J` `CSI 3 J`): none of it can show any more. The
   title and the modes set before it are kept.
+- A rewrite can be longer than the replay log. Asking omp for another one before the next attach would fill the log again
+  every time, so the host skips it when the kept output scrolls everything older off the screen (`replaces_screen` in
+  `hostd.lua`). ConPTY does not write `CSI 2 J` during a rewrite, only once at its start: do not look for that.
+- omp can pause for more than a second in the middle of a rewrite. A full repaint (`CSI H`) or a run of lines soon
+  after the console stopped collecting therefore makes it collect again.

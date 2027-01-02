@@ -20,6 +20,7 @@ local M = {}
 ---@field gutters table<integer, integer> width of the gutter in each window when it was last drawn
 ---@field held OmpHeldOutput? output collected until omp has rewritten its transcript
 ---@field tail string? last bytes of the previous relayed output, where a sequence split across reads begins
+---@field paused OmpPausedRewrite? the last rewrite, rendered because nothing came any more; it may still go on
 ---@field detached boolean? the console is closing on purpose; omp keeps running in its host
 ---@field visited integer? when the cursor last entered or left the console or its prompt, in ms
 
@@ -30,6 +31,14 @@ local M = {}
 ---@field limit integer loop time (ms) to render what there is even so
 ---@field stop integer loop time (ms) to give up
 ---@field rewriting boolean? omp has cleared the scrollback
+---@field checked boolean? output that had already arrived got its turn since `quiet` passed
+---@field repainted boolean? the whole screen was repainted
+---@field resume_by integer? the deadline of the pause this continues
+
+---@class OmpPausedRewrite
+---@field resume_by integer loop time (ms) after which output is not part of the rewrite any more
+---@field stop integer see OmpHeldOutput
+---@field lines integer lines that came since the rewrite paused
 
 local chat_buffer = require("omp_term.chat_buffer")
 
@@ -54,6 +63,9 @@ local REWRITE_START = 1000
 local REWRITE_QUIET = 500
 local REWRITE_LIMIT = 10000
 local REWRITE_STOP = 60000
+-- A full repaint, or this many lines, this long after the end of a rewrite (ms) means it was only a pause.
+local REWRITE_RESUME = 5000
+local REWRITE_LINES = 10
 local SHOW_CURSOR = "\27[?25h"
 -- The terminal stays as it is while it leaves no more than this many columns unused: they cost less than a rewrite.
 local WIDTH_SLACK = 4
@@ -192,9 +204,22 @@ local function await_rewrite(c, held)
         return
       end
       local now = vim.uv.now()
-      if now >= held.quiet or now >= held.stop or (now >= held.limit and not held.rewriting) then
+      if now >= held.stop or (now >= held.limit and not held.rewriting) then
         release(c)
         return
+      end
+      if now >= held.quiet then
+        if held.checked then
+          release(c)
+          -- Only a rewrite omp began by clearing the scrollback can go on; other output that pauses is at its end.
+          -- Lines alone can be normal output, so they do not extend the time.
+          local resume_by = held.repainted and now + REWRITE_RESUME or held.resume_by or now + REWRITE_RESUME
+          c.paused = held.rewriting and { resume_by = resume_by, stop = held.stop, lines = 0 } or nil
+          return
+        end
+        -- Neovim may have been busy all the while, with more output waiting to be read.
+        held.checked = true
+        held.quiet = now + 50
       end
       if now >= held.limit then
         -- No screen completed for as long: this is not a rewrite to wait for, so render what there is.
@@ -216,6 +241,7 @@ end
 local function hold(c, ms, rewriting)
   local now = vim.uv.now()
   local held = c.held
+  c.paused = nil
   if not held then
     held = {
       parts = {},
@@ -229,7 +255,26 @@ local function hold(c, ms, rewriting)
   end
   -- The timer looks at this when it fires, and waits again.
   held.quiet = math.max(held.quiet, now + ms)
+  held.checked = false
   held.rewriting = held.rewriting or rewriting
+end
+
+--- Collect output again if the last rewrite only paused.
+---@param c OmpConsole
+---@param paused OmpPausedRewrite
+---@param data string
+---@param repaints boolean
+local function resume(c, paused, data, repaints)
+  if vim.uv.now() >= math.min(paused.resume_by, paused.stop) then
+    c.paused = nil
+    return
+  end
+  local _, lines = data:gsub("\n", "")
+  paused.lines = paused.lines + lines
+  if repaints or paused.lines >= REWRITE_LINES then
+    hold(c, REWRITE_QUIET, true)
+    c.held.stop, c.held.resume_by = paused.stop, paused.resume_by
+  end
 end
 
 --- Height of a console window without the prompt split right below it.
@@ -775,18 +820,22 @@ function M.relay(buf, data)
   if not c or not alive(c) then
     return
   end
+  local repaints = false
   if windows then
     -- The host relays each read of the pty as it comes, so a sequence can begin in the previous output.
     local tail = c.tail or ""
     local joined = tail .. data
     c.tail = joined:sub(-(#CLEAR_SCROLLBACK - 1))
     local clears = joined:find(CLEAR_SCROLLBACK, 1, true) ~= nil
-    local repaints = (tail:sub(-(#FULL_REPAINT - 1)) .. data):find(FULL_REPAINT, 1, true) ~= nil
+    repaints = (tail:sub(-(#FULL_REPAINT - 1)) .. data):find(FULL_REPAINT, 1, true) ~= nil
     if clears or (c.held and repaints) then
       hold(c, REWRITE_QUIET, clears)
+    elseif c.paused then
+      resume(c, c.paused, data, repaints)
     end
   end
   if c.held then
+    c.held.repainted = c.held.repainted or repaints
     c.held.parts[#c.held.parts + 1] = data
   else
     c.feed(data)
@@ -816,6 +865,7 @@ function M.reattach(host, win, on_open)
     return nil
   end
   local buf = vim.api.nvim_create_buf(true, false)
+  local nudged = false
   local ok, state = pcall(function()
     local chan = vim.rpcrequest(rpc, "nvim_get_api_info")[1]
     local function claim()
@@ -834,6 +884,7 @@ function M.reattach(host, win, on_open)
     end
     local result = claim()
     if type(result) == "table" and result.repaint then
+      nudged = true
       vim.wait(1000, function()
         result = claim()
         return type(result) ~= "table" or not result.repaint
@@ -936,7 +987,7 @@ function M.reattach(host, win, on_open)
   register(c)
   -- The output so far may end in the middle of a rewrite.
   if windows and last[3] ~= "" then
-    hold(c, REWRITE_QUIET)
+    hold(c, nudged and REWRITE_START or REWRITE_QUIET, nudged)
   end
   watch()
   if on_open then
