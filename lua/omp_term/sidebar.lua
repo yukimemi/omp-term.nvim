@@ -61,7 +61,8 @@ local ns = api.nvim_create_namespace("omp_term_sessions")
 -- ancestors, each with the number of steps up to it, as far as they are known. Kept only for pids omp still publishes,
 -- so a pid reused after its process ended starts over.
 local ancestry = {}
-local parents, requested_pids, missing_parents = {}, {}, {}
+-- missing: not asked for since the last poll; awaited: asked for, the answer may still be on its way.
+local parents, requested_pids, missing_parents, awaited_parents = {}, {}, {}, {}
 local ancestry_pending
 local ancestry_waiters = {}
 
@@ -109,8 +110,12 @@ local function distance(pid, root)
       parent = parents[tostring(parent)]
     end
   end
-  if not chain.steps[root] and not chain.complete and not requested_pids[pid] then
-    missing_parents[pid] = true
+  if not chain.steps[root] and not chain.complete then
+    if requested_pids[pid] then
+      awaited_parents[pid] = true
+    else
+      missing_parents[pid] = true
+    end
   end
   return chain.steps[root]
 end
@@ -713,11 +718,12 @@ end
 ---@param callback fun(list: table[], items: table[]) `items` are the consoles and hosts alone, all of them
 local function locate(callback)
   local function match()
-    missing_parents = {}
+    missing_parents, awaited_parents = {}, {}
     local items = local_items()
     local list = running(items)
-    if next(missing_parents) then
-      -- Each poll asks for a pid once, so this ends even if its parents stay unknown.
+    if next(missing_parents) or next(awaited_parents) then
+      -- Each poll asks for a pid once, so this ends even if its parents stay unknown. A lookup already in flight,
+      -- started by the sidebar or another match, may carry the answer: wait for it too.
       resolve_ancestry()
       if ancestry_pending then
         ancestry_waiters[#ancestry_waiters + 1] = match

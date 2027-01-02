@@ -1309,6 +1309,19 @@ T["waits for ancestry instead of joining its own detached session, and reports a
   expect({ "omp: could not check which sessions are waiting" })
 end
 
+T["waits for the ancestry the open sidebar asked for before jumping"] = function()
+  hosts[1] = { id = "legacy", pid = 101, cwd = root, cmd = {} }
+  vim.cmd.OmpSessions()
+  flush()
+  publish()
+  local expect = record()
+  vim.cmd.OmpNext()
+  publish({ "one", "input", 103 })
+  expect({})
+  finish(ancestry, { code = 0, stdout = '{"103":102,"102":101}' })
+  expect({ "reattach legacy" })
+end
+
 T["goes to its own session after an omp started inside it took over the breadcrumb"] = function()
   vim.env.PI_CODING_AGENT_DIR = root
   transcript("own", "Own session")
