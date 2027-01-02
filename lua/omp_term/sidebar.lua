@@ -677,7 +677,6 @@ local function resolve_ancestry(view)
   if ancestry_pending or not next(missing_parents) then
     return
   end
-  local hosts = published_hosts
   local wanted = vim.tbl_keys(missing_parents)
   for _, pid in ipairs(wanted) do
     requested_pids[pid] = true
@@ -691,13 +690,19 @@ local function resolve_ancestry(view)
     function(res)
       vim.schedule(function()
         ancestry_pending = false
-        if res.code == 0 and published_hosts == hosts then
+        -- Keep the answer even when a poll came in meanwhile: a lookup can outlast the poll interval, and dropping it
+        -- then would ask again after every poll, so :OmpNext and :OmpSave would never get their match. The pids count
+        -- as asked for until the next poll.
+        if res.code == 0 then
           local decoded, result = pcall(vim.json.decode, res.stdout)
           if decoded and type(result) == "table" then
             for pid, parent in pairs(result) do
               parents[pid] = parent
             end
           end
+        end
+        for _, pid in ipairs(wanted) do
+          requested_pids[pid] = true
         end
         redraw = true
         request_reconcile(view)
